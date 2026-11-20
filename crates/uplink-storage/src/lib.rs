@@ -50,7 +50,7 @@ pub fn open(data_root: &Path) -> Result<Connection> {
     );
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
-    configure(&conn)?;
+    configure(&conn, WRITER_CACHE_KIB)?;
 
     drop_sparse_occurrences(&mut conn)
         .with_context(|| format!("repairing the calendar of {}", path.display()))?;
@@ -138,15 +138,26 @@ pub fn open_reader(data_root: &Path) -> Result<Connection> {
     let path = db_path(data_root);
     let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("opening {} for reading", path.display()))?;
-    configure(&conn)?;
+    configure(&conn, READER_CACHE_KIB)?;
     Ok(conn)
 }
 
-/// The settings of SPEC §4.2 that are of each connection, reading or
-/// writing, not of the database.
-fn configure(conn: &Connection) -> Result<()> {
+/// The writer's page cache, in KiB (SPEC §4.2): it is its own, which its
+/// commits keep.
+const WRITER_CACHE_KIB: i64 = 64000;
+
+/// A reader's page cache, in KiB (SPEC §4.2): SQLite's default. A reader
+/// drops its cache as it begins to read after another connection wrote,
+/// which the syncs do all the time; what it reads again is in the OS's
+/// page cache, which they all share. A large one was no faster, but its
+/// own memory, of each reader, refilled after each write.
+const READER_CACHE_KIB: i64 = 2000;
+
+/// The settings of SPEC §4.2 that are of each connection, not of the
+/// database.
+fn configure(conn: &Connection, cache_kib: i64) -> Result<()> {
     conn.pragma_update(None, "temp_store", "MEMORY")?;
-    conn.pragma_update(None, "cache_size", -64000)?;
+    conn.pragma_update(None, "cache_size", -cache_kib)?;
     Ok(())
 }
 
@@ -187,15 +198,13 @@ mod tests {
         reader.execute("DELETE FROM tx_log", []).unwrap_err();
     }
 
-    /// Its cache is as large as the writer's: its queries read the same
-    /// tables, as many times.
     #[test]
     fn reader_has_the_connection_settings() {
         let dir = tempfile::tempdir().unwrap();
         drop(open(dir.path()).unwrap());
         let reader = open_reader(dir.path()).unwrap();
         assert_eq!(pragma::<i64>(&reader, "temp_store"), 2); // MEMORY
-        assert_eq!(pragma::<i64>(&reader, "cache_size"), -64000);
+        assert_eq!(pragma::<i64>(&reader, "cache_size"), -2000);
     }
 
     #[test]

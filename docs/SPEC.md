@@ -435,7 +435,16 @@ level. With `~1 M` messages that's ~4 K files per dir, fine for ext4/btrfs.
   given btrfs snapshots.
 - `foreign_keys = ON`.
 - `temp_store = MEMORY`, of each connection, writing or reading.
-- `cache_size = -64000` (64 MiB), of each connection, writing or reading.
+- `cache_size = -64000` (64 MiB) of the writer, `-2000` (2 MiB, SQLite's
+  default) of each reader. A reader's cache is dropped as it begins to
+  read after another connection wrote, which the syncs do all the time:
+  what it reads again comes from the OS's page cache, which every
+  connection shares, and grows and shrinks with the machine's memory. Of
+  a 14 GB database, a page load was no faster with readers of 64 MiB
+  (warm, or read from a disk throttled to SATA or SD-card speed), and
+  their caches held 125 MiB more. Nor is `mmap_size` set: SQLite maps at
+  most 2 GiB as usually built, and a page fault's readahead read 11 times
+  as much from a cold disk, slower.
 - On open, after the migrations, `PRAGMA optimize = 0x10002` (with
   `analysis_limit = 1000`): statistics of the tables that have none, or
   have grown much since, so that the planner chooses indexes by how
