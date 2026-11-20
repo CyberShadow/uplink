@@ -11,7 +11,7 @@ use uplink_protocol::{
     },
     TxLogId,
 };
-use uplink_query::{Fields, Invalid, Kind, Query, Term};
+use uplink_query::{fts_phrase, Fields, Invalid, Kind, Query, Term};
 use uplink_storage::rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use uplink_tx_log::as_of;
 
@@ -587,11 +587,7 @@ fn fts(query: &Query) -> Option<String> {
                 Some(Fields::Subject) => "{subject} : ",
                 Some(Fields::Body) => "{body_text} : ",
             };
-            let prefix = if *exact { "" } else { "*" };
-            Some(format!(
-                "{columns}\"{}\"{prefix}",
-                text.replace('"', "\"\"")
-            ))
+            Some(format!("{columns}{}", fts_phrase(text, *exact)))
         }
         Query::Term(_) => None,
     }

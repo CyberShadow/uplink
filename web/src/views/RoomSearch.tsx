@@ -92,19 +92,25 @@ export function RoomSearch(props: { room: Room; words: string; close: () => void
 }
 
 /** The words and phrases a query looks for in text, as it is written
- * (SPEC §8.7): not those of operators, nor those it excludes. */
-function sought(query: string): string[] {
+ * (SPEC §8.7): not those of operators, nor those it excludes; a phrase,
+ * quoted, exactly, and a word as a prefix. */
+function sought(query: string): { text: string; exact: boolean }[] {
   const tokens = query.match(/-?"(?:[^"\\]|\\.)*"?|[^\s()"]+/g) ?? []
   return tokens.flatMap((token) => {
     if (token.startsWith('-') || token.includes(':') || token === 'OR') return []
-    return [token.startsWith('"') ? token.replace(/^"|"$/g, '').replace(/\\(.)/g, '$1') : token]
+    const exact = token.startsWith('"')
+    return [{ text: exact ? token.replace(/^"|"$/g, '').replace(/\\(.)/g, '$1') : token, exact }]
   })
 }
 
-/** The text, what `query` looks for in it marked, ignoring case. */
+/** The text, what `query` looks for in it marked, ignoring case: from the
+ * start of a word, as the search matches it. */
 export function Marked(props: { text: string; query: string }) {
-  const words = sought(props.query).filter((w) => w !== '')
-  if (words.length === 0) return <>{props.text}</>
-  const pattern = new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi')
+  const phrases = sought(props.query).filter((w) => w.text !== '')
+  if (phrases.length === 0) return <>{props.text}</>
+  const alternatives = phrases.map(
+    (w) => w.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (w.exact ? '(?![\\p{L}\\p{N}])' : ''),
+  )
+  const pattern = new RegExp(`((?<![\\p{L}\\p{N}])(?:${alternatives.join('|')}))`, 'giu')
   return <>{props.text.split(pattern).map((part, i) => (i % 2 === 1 ? <mark key={i}>{part}</mark> : part))}</>
 }

@@ -2275,9 +2275,44 @@ mod relations {
             "as edited; not deleted"
         );
         assert!(!more);
-        // `%` and `_` are themselves.
-        assert_eq!(ids(&search("0% h_a", None, 10).await.0), ["$5"]);
-        assert!(search("lunch%at", None, 10).await.0.is_empty());
+        // By words, as mail's: the last a prefix unless quoted, never
+        // within a word; and as first written too.
+        assert_eq!(
+            ids(&search("lun AT", None, 10).await.0),
+            ["$5", "$3", "$2", "$1"]
+        );
+        assert!(search("unch", None, 10).await.0.is_empty());
+        assert_eq!(ids(&search("\"lunch at noon\"", None, 10).await.0), ["$1"]);
+        assert!(search("\"lunch at noo\"", None, 10).await.0.is_empty());
+        assert_eq!(ids(&search("dinner", None, 10).await.0), ["$3"]);
+        assert!(search("moon", None, 10).await.0.is_empty(), "deleted");
+        // Decrypted late, once it is.
+        let event = |kind: &str, content: serde_json::Value, encryption| {
+            let raw = json!({ "type": kind, "event_id": "$8", "sender": "@bob:x",
+                              "origin_server_ts": 1_700_000_000_100_i64, "content": content });
+            crate::rooms::ObservedEvent::parse(&raw.to_string(), None, encryption).unwrap()
+        };
+        db.sync_events(
+            vec![event(
+                "m.room.encrypted",
+                json!({ "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "x" }),
+                Encryption::Undecryptable,
+            )],
+            &[],
+        )
+        .await;
+        assert!(search("secret", None, 10).await.0.is_empty());
+        db.observe(crate::rooms::Decrypted {
+            room_id: db.room().await.room_id,
+            events: vec![event(
+                "m.room.message",
+                json!({ "msgtype": "m.text", "body": "a secret" }),
+                Encryption::Decrypted,
+            )],
+        })
+        .await
+        .unwrap();
+        assert_eq!(ids(&search("secret", None, 10).await.0), ["$8"]);
         // Page by page.
         let (page, more) = search("lunch", None, 2).await;
         assert_eq!((ids(&page), more), (vec!["$5", "$3"], true));

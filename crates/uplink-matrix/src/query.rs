@@ -17,7 +17,7 @@ use uplink_protocol::matrix::{
     RoomId,
 };
 use uplink_protocol::TxLogId;
-use uplink_query::{text_matches, Fields, Kind, Query, Term};
+use uplink_query::{fts_phrase, text_matches, Fields, Kind, Query, Term};
 use uplink_storage::rusqlite::{
     params, params_from_iter, types::Value, OptionalExtension, Transaction,
 };
@@ -25,7 +25,7 @@ use uplink_storage::rusqlite::{
 use crate::{
     room_tags,
     room_view::{Listed, RoomsView},
-    rooms::{self, after, has_text, having, marked, message, pos_of, Marker, MAIN},
+    rooms::{self, after, having, marked, message, pos_of, with_text, Marker, MAIN},
     service::ConfiguredAccount,
 };
 
@@ -675,19 +675,9 @@ impl Search {
 
     /// SQL from `FROM` of the messages, `e` of room `r`, `condition`
     /// holds of: room by room, those after a marker by the index of their
-    /// positions, if it holds only of those.
+    /// positions, if it holds only of those; else, of words it requires,
+    /// those with them, by the full-text index.
     fn scan(&mut self, condition: &Cond) -> String {
-        let matches = self.sql.render(condition);
-        let after = match condition.markers() {
-            None => "1".to_owned(),
-            Some(markers) => {
-                let positions: Vec<&str> = markers.into_iter().map(Marker::pos).collect();
-                match positions.as_slice() {
-                    [one] => format!("e.pos > {one}"),
-                    _ => format!("e.pos > min({})", positions.join(", ")),
-                }
-            }
-        };
         let rooms = self
             .rooms
             .iter()
@@ -695,12 +685,38 @@ impl Search {
             .collect::<Vec<_>>()
             .join(", ");
         let me = self.sql.me();
-        format!(
-            "FROM {marked} r CROSS JOIN matrix_event e
-             WHERE e.room = r.id AND {after} AND {message} AND {matches}",
-            marked = marked(&me, &format!("r.id IN ({rooms})")),
-            message = message(),
-        )
+        let marked = marked(&me, &format!("r.id IN ({rooms})"));
+        let message = message();
+        match (condition.markers(), condition.words()) {
+            (Some(markers), _) => {
+                let matches = self.sql.render(condition);
+                let positions: Vec<&str> = markers.into_iter().map(Marker::pos).collect();
+                let after = match positions.as_slice() {
+                    [one] => format!("e.pos > {one}"),
+                    _ => format!("e.pos > min({})", positions.join(", ")),
+                };
+                format!(
+                    "FROM {marked} r CROSS JOIN matrix_event e
+                     WHERE e.room = r.id AND {after} AND {message} AND {matches}"
+                )
+            }
+            (None, Some((phrase, rest))) => {
+                let p = self.sql.param(phrase);
+                let matches = self.sql.render(&rest);
+                format!(
+                    "FROM ({hits}) h CROSS JOIN matrix_event e CROSS JOIN {marked} r
+                     WHERE e.id = h.id AND r.id = e.room AND {message} AND {matches}",
+                    hits = with_text(&p),
+                )
+            }
+            (None, None) => {
+                let matches = self.sql.render(condition);
+                format!(
+                    "FROM {marked} r CROSS JOIN matrix_event e
+                     WHERE e.room = r.id AND {message} AND {matches}"
+                )
+            }
+        }
     }
 }
 
@@ -712,7 +728,8 @@ enum Cond {
     And(Vec<Cond>),
     Or(Vec<Cond>),
     Not(Box<Cond>),
-    /// Its text, or an edit's, has this.
+    /// Its text, or an edit's, has these words: an FTS5 phrase, of
+    /// [`fts_phrase`].
     Text(String),
     /// Its sender's id or name has this.
     Sender(String),
@@ -787,13 +804,15 @@ impl Cond {
         match term {
             // Its room's name, or its text.
             Term::Text {
-                fields: None, text, ..
-            } => Cond::or(vec![of_rooms(term), Cond::Text(text.clone())]),
+                fields: None,
+                text,
+                exact,
+            } => Cond::or(vec![of_rooms(term), Cond::Text(fts_phrase(text, *exact))]),
             Term::Text {
                 fields: Some(Fields::Body),
                 text,
-                ..
-            } => Cond::Text(text.clone()),
+                exact,
+            } => Cond::Text(fts_phrase(text, *exact)),
             Term::Text {
                 fields: Some(Fields::From),
                 text,
@@ -844,6 +863,28 @@ impl Cond {
     fn apart(&self) -> Option<&[Cond]> {
         match self {
             Cond::Or(any) if any.iter().any(|c| c.markers() != any[0].markers()) => Some(any),
+            _ => None,
+        }
+    }
+
+    /// Words it requires of a message, if it does (an FTS5 phrase), and
+    /// what else it requires.
+    fn words(&self) -> Option<(String, Cond)> {
+        match self {
+            Cond::Text(phrase) => Some((phrase.clone(), Cond::Const(true))),
+            Cond::And(all) => {
+                let (at, phrase) = all.iter().enumerate().find_map(|(at, c)| match c {
+                    Cond::Text(phrase) => Some((at, phrase.clone())),
+                    _ => None,
+                })?;
+                let rest = all
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| i != at)
+                    .map(|(_, c)| c.clone())
+                    .collect();
+                Some((phrase, Cond::and(rest)))
+            }
             _ => None,
         }
     }
@@ -909,9 +950,12 @@ impl Sql {
             Cond::And(all) => join(self, all, " AND "),
             Cond::Or(all) => join(self, all, " OR "),
             Cond::Not(c) => format!("NOT {}", self.render(c)),
-            Cond::Text(text) => {
-                let p = self.param(having(text));
-                has_text(&p)
+            // A test of each message walked (`+`: not a look-up by id,
+            // which, room by room, would look up all the words' messages
+            // for each).
+            Cond::Text(phrase) => {
+                let p = self.param(phrase.clone());
+                format!("+e.id IN ({})", with_text(&p))
             }
             Cond::Sender(text) => {
                 let p = self.param(having(text));

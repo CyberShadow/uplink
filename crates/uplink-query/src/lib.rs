@@ -615,8 +615,17 @@ pub fn names(query: &Query, term: &impl Fn(&Term) -> bool) -> bool {
     within(query, term, true)
 }
 
-/// Whether `text`, a term's, is in `haystack`, as FTS5 matches it in mail:
-/// by words, ignoring case; the last word as a prefix unless `exact`.
+/// `text`, a term's, as an FTS5 phrase: its words, the last as a prefix
+/// unless `exact`. Mail's and room messages' full-text indexes match it
+/// as [`text_matches`] does.
+pub fn fts_phrase(text: &str, exact: bool) -> String {
+    let prefix = if exact { "" } else { "*" };
+    format!("\"{}\"{prefix}", text.replace('"', "\"\""))
+}
+
+/// Whether `text`, a term's, is in `haystack`, as FTS5 matches it
+/// ([`fts_phrase`]): by words, ignoring case; the last word as a prefix
+/// unless `exact`.
 pub fn text_matches(haystack: &str, text: &str, exact: bool) -> bool {
     let needle = words(text);
     let Some((last, before)) = needle.split_last() else {

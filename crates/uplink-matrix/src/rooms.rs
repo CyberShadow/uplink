@@ -2365,16 +2365,18 @@ pub(crate) fn having(text: &str) -> String {
     format!("%{escaped}%")
 }
 
-/// Of a message `e`, whether its text, or that of one of its edits, is
-/// like `pattern` (a parameter, of `having`).
-pub(crate) fn has_text(pattern: &str) -> String {
+/// SQL of the messages whose text, or that of one of their edits, has
+/// the words of `phrase` (a parameter: an FTS5 expression, of
+/// `uplink_query::fts_phrase`), by the full-text index: their ids, each
+/// once.
+pub(crate) fn with_text(phrase: &str) -> String {
     format!(
-        "(e.body LIKE {pattern} ESCAPE '\\' OR EXISTS (
-           SELECT 1 FROM matrix_event x
-           WHERE x.room = e.room AND x.relates_to = e.event_id AND x.rel_type = 'm.replace'
-             AND x.sender = e.sender AND NOT x.redacted
-             AND json_extract(x.raw_json, '$.content.\"m.new_content\".body')
-                 LIKE {pattern} ESCAPE '\\'))"
+        "SELECT f.rowid AS id FROM matrix_event_fts f WHERE matrix_event_fts MATCH {phrase}
+         UNION
+         SELECT o.id FROM matrix_event_fts f
+         JOIN matrix_event x ON x.id = f.rowid
+         JOIN matrix_event o ON o.room = x.room AND o.event_id = x.relates_to
+         WHERE matrix_event_fts MATCH {phrase} AND x.rel_type = 'm.replace' AND x.sender = o.sender"
     )
 }
 

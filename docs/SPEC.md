@@ -704,7 +704,14 @@ CREATE TABLE matrix_draft_attachment ( -- as draft_attachment (§7.4)
   mime   TEXT NOT NULL,
   size   INTEGER NOT NULL
 );
--- Full-text search of Matrix messages is deferred.
+-- Full-text index of events' text (V0082), rowid = matrix_event.id:
+-- an edit's new text, any other's body, none of one redacted (the view
+-- matrix_event_text). Contentless, tokenized as message_fts; triggers
+-- on matrix_event keep it, whatever writes.
+CREATE VIRTUAL TABLE matrix_event_fts USING fts5(
+  text, content = '', contentless_delete = 1,
+  tokenize = 'unicode61 remove_diacritics 2', prefix = '1 2 3'
+);
 
 -- ── calendar (M365; as built, V0012, V0054; §10) ─────────────────────
 -- A series' master, which calendar views list only in their delta (V0054):
@@ -1096,8 +1103,8 @@ than it buffers is closed; the client reconnects and resumes.
   `SearchRoom { room, query, before, limit }` — the room's messages
   (of the main timeline and its threads, not deleted) the query, of the
   query language (§8.7), matches as a room's messages decide it: its
-  words of their text, or an edit's (ignoring the case of ASCII
-  letters, as SQLite's `LIKE`), not the room's name; newest first, a
+  words of their text, or an edit's (by `matrix_event_fts`, as mail's
+  words are matched), not the room's name; newest first, a
   page at a time, and whether there are more. Messages are stored
   decrypted, so encrypted rooms are searched too.
 - `Undo { tx_log_id }`; `ListHistory { before, limit }` — the user's
@@ -2428,8 +2435,9 @@ as the rooms its query matches, of as many queries as name it (one
 `Rooms` load: each bucket of home names those before it), and is then
 one of the room's own terms: of the rooms asked of, those a query is
 among (a log entry's, checked again), or a room searched, not of every
-room's messages. A message's words match its text or an edit's (as a
-substring, as a room's search does, §12.11), `from:` its sender's id or
+room's messages. A message's words match its text or an edit's (by
+words, as mail's, by the full-text index; a search with words looks
+through their messages only), `from:` its sender's id or
 name, `from:me` the accounts' own; `is:unread` is of one after the
 room's read marker, of the main timeline or of a thread followed, and
 not the account's (as the room counts it unread, §9.5), `is:new` of one

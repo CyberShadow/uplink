@@ -1445,12 +1445,14 @@ export class FakeServer implements Requester, Subscriber, Blobs {
         return { type: 'edit_text', as_of: this.head(), room: body.room, event: body.event, text }
       }
       case 'search_room': {
+        // By words, each the start of one of the message's.
         const words = body.query.toLowerCase().split(/\s+/).filter((w) => w !== '')
+        const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u)
         const events = this.events.get(body.room)!
         const before = body.before === null ? Infinity : events.find((e) => e.id === body.before)!.pos
         const found = events
           .filter((e) => e.kind === 'm.room.message' && !e.redacted && e.pos < before)
-          .filter((e) => words.every((w) => e.body?.toLowerCase().includes(w)))
+          .filter((e) => words.every((w) => wordsOf(e.body ?? '').some((word) => word.startsWith(w))))
           .reverse()
         return {
           type: 'room_search',
