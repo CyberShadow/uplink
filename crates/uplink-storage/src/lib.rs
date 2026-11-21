@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 
 pub use rusqlite;
 
+#[cfg(any(test, feature = "scan-guard"))]
+mod guard;
 pub mod seal;
 pub mod store;
-pub mod work;
 mod watch;
+pub mod work;
 
 mod embedded {
     refinery::embed_migrations!("migrations");
@@ -66,6 +68,9 @@ pub fn open(data_root: &Path) -> Result<Connection> {
         .with_context(|| format!("migrating {}", path.display()))?;
     conn.pragma_update(None, "analysis_limit", 1000)?;
     optimize(&conn)?;
+    // Of what runs in use: after the migrations, which go through
+    // whole tables, as they must, once.
+    watch::watch(&conn);
 
     Ok(conn)
 }
@@ -140,6 +145,7 @@ pub fn open_reader(data_root: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("opening {} for reading", path.display()))?;
     configure(&conn, READER_CACHE_KIB)?;
+    watch::watch(&conn);
     Ok(conn)
 }
 
@@ -157,7 +163,6 @@ const READER_CACHE_KIB: i64 = 2000;
 /// The settings of SPEC §4.2 that are of each connection, not of the
 /// database.
 fn configure(conn: &Connection, cache_kib: i64) -> Result<()> {
-    watch::watch(conn);
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.pragma_update(None, "cache_size", -cache_kib)?;
     Ok(())

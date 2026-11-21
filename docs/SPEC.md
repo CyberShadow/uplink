@@ -459,6 +459,20 @@ level. With `~1 M` messages that's ~4 K files per dir, fine for ext4/btrfs.
   each loop of its plan with the rows it went through (SQLite's scan
   status, of a SQLite built with `SQLITE_ENABLE_STMT_SCANSTATUS`, as
   nixpkgs' is), so that what is slow in use names its statement and loop.
+- Of tests, the scan guard (`uplink_storage::guard`, by each crate's
+  dev-dependencies' `scan-guard` feature): each statement a watched
+  connection finishes is planned, once, by a database of the schema and
+  of the planner's statistics of one in use (`production_stats.sql`, its
+  rows rounded; again, as tables grow, by `production_stats.py`), not by
+  the test's few rows; one with a loop that scans a large table whole
+  (of 10,000 rows or more, of a partial index as many as it holds) aborts
+  the test, naming the statement, its loops and who ran it, unless it
+  says why, in its SQL (`/* scans: … */`). A test's own statements (of a
+  `tests` or `…_tests` module, of a crate of tests) pass. Statements are
+  planned without their foreign keys; what a parent's row finds its
+  children by, as it is deleted or its key changes, is of the schema, and
+  its test plans each foreign key's lookup alike, listing those that scan
+  with why.
 - One write connection, owned by the op dispatcher and used from the tokio
   blocking pool; read connections added as queries need them.
 - All writes serialized through the op dispatcher; read connections run in

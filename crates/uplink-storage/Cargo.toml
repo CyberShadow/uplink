@@ -17,5 +17,10 @@ refinery = { version = "0.10", features = ["rusqlite"] }
 rusqlite = { version = "0.40", features = ["hooks"] }
 tracing = "0.1"
 
+[features]
+# Fails a test whose statements would scan a large table whole (SPEC §4.2):
+# of tests, by each crate's dev-dependencies.
+scan-guard = []
+
 [dev-dependencies]
 tempfile = "3"

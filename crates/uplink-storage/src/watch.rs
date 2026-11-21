@@ -40,6 +40,8 @@ unsafe extern "C" fn finished(
     let sorted = status(ffi::SQLITE_STMTSTATUS_SORT);
     let loops = loops(stmt);
     ffi::sqlite3_stmt_scanstatus_reset(stmt);
+    #[cfg(any(test, feature = "scan-guard"))]
+    crate::guard::check(stmt);
     if ns >= SLOW_NS {
         let sql = text(ffi::sqlite3_sql(stmt));
         let sql = sql.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -63,6 +65,9 @@ unsafe extern "C" fn finished(
 pub(crate) struct Loop {
     /// Its step of the plan, as `EXPLAIN QUERY PLAN` says it.
     pub explain: String,
+    /// The table or index it goes through.
+    #[cfg(any(test, feature = "scan-guard"))]
+    pub name: String,
     /// The rows it went through, since the counts were last reset.
     pub visited: i64,
 }
@@ -95,6 +100,17 @@ pub(crate) unsafe fn loops(stmt: *mut ffi::sqlite3_stmt) -> Vec<Loop> {
         );
         loops.push(Loop {
             explain: text(explain),
+            #[cfg(any(test, feature = "scan-guard"))]
+            name: {
+                let mut name: *const c_char = std::ptr::null();
+                ffi::sqlite3_stmt_scanstatus(
+                    stmt,
+                    idx,
+                    ffi::SQLITE_SCANSTAT_NAME,
+                    (&raw mut name).cast(),
+                );
+                text(name)
+            },
             visited,
         });
     }
@@ -102,7 +118,7 @@ pub(crate) unsafe fn loops(stmt: *mut ffi::sqlite3_stmt) -> Vec<Loop> {
 }
 
 /// A C string of SQLite's, or none.
-unsafe fn text(s: *const c_char) -> String {
+pub(crate) unsafe fn text(s: *const c_char) -> String {
     match s.is_null() {
         true => String::new(),
         false => CStr::from_ptr(s).to_string_lossy().into_owned(),
