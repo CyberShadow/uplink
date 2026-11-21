@@ -1469,27 +1469,38 @@ describe('matrix', () => {
       await waitFor(() => expect(shown[0].closes).toBe(1))
       expect(shown).toHaveLength(5)
 
-      // A click opens it.
+      // A click opens the room at the message, its line focused.
       const again = server.receive(lounge.id, { body: 'Now?' })
       server.unseen('quiet', [message(again)])
       await waitFor(() => expect(shown).toHaveLength(6))
       shown[5].onclick!()
-      await waitFor(() => expect(location.pathname).toBe(`/rooms/${lounge.id}`))
+      await waitFor(() => expect(location.pathname).toBe(`/rooms/${lounge.id}/at/${again.id}`))
+      const timeline = await screen.findByRole('list', { name: 'Timeline' })
+      await waitFor(() => expect(document.activeElement).toBe(timeline.querySelector(`[data-event="${again.id}"]`)))
+
+      // Of a thread: in its thread, its line focused.
+      const inThread = server.receiveInThread(lounge.id, again, { body: 'In five' })
+      server.unseen('quiet', [message(again), message(inThread)])
+      await waitFor(() => expect(shown).toHaveLength(7))
+      shown[6].onclick!()
+      await waitFor(() => expect(location.pathname).toBe(`/rooms/${lounge.id}/at/${inThread.id}`))
+      const thread = await screen.findByRole('list', { name: 'Thread messages' })
+      await waitFor(() => expect(document.activeElement).toBe(thread.querySelector(`[data-event="${inThread.id}"]`)))
 
       // An invitation, of a room not yet listed, by its name and inviter.
       const party = server.addRoom('Party', false, 'invited')
       const invitation = { id: 1, inviter: '@carol:example.org', inviter_name: 'Carol', stored_at: 0 }
       server.unseen('interrupting', [{ kind: 'invite', room: party.id, name: 'Party', invitation }])
-      await waitFor(() => expect(shown).toHaveLength(7))
-      expect(shown[6].title).toBe('Party')
-      expect(shown[6].options).toEqual({
+      await waitFor(() => expect(shown).toHaveLength(8))
+      expect(shown[7].title).toBe('Party')
+      expect(shown[7].options).toEqual({
         body: 'Carol invites you',
         tag: `room-${party.id}`,
         icon: '/logo-192.png',
         requireInteraction: true,
         silent: false,
       })
-      shown[6].onclick!()
+      shown[7].onclick!()
       await waitFor(() => expect(location.pathname).toBe(`/rooms/${party.id}`))
     } finally {
       vi.unstubAllGlobals()

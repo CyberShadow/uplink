@@ -4971,7 +4971,8 @@ next one standing, if any, quietly, or closes it. Each, and each
 reminder, carries uplink's icon (`logo-192.png`), as the browser passes
 on to a desktop's notifications no more than the title, body and image:
 it is what tells them as uplink's. A click opens it: the conversation
-in its account's All Mail, or the room. Only while a client is open:
+in its account's All Mail; or the room at the message, shown and its
+line focused, in its thread if of one; or the invited room. Only while a client is open:
 the server does not notify (the Android app, ROADMAP, would).
 
 ## 13. Authentication & secrets

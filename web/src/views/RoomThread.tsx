@@ -11,6 +11,7 @@ import { TEXT, shown } from '../matrix'
 import { useStops } from '../regions'
 import { Events, LINE, NO_READERS_BY_EVENT, type ThreadOpened, moveLine, overlaid, rows } from './Room'
 import { Composer, type Mode, useMode } from './RoomComposer'
+import { reveal } from './RoomEvent'
 import styles from './Room.module.css'
 import { SidePanel } from './SidePanel'
 
@@ -54,7 +55,12 @@ export function ThreadPanel(props: {
   useLayoutEffect(() => {
     if (!loaded) return
     if (opened.focus === 'first') listed.current!.querySelector<HTMLElement>('[data-event]')!.focus()
-    else if (composer.current) focusShown(composer.current)
+    else if (opened.focus === 'box') {
+      if (composer.current) focusShown(composer.current)
+    } else {
+      reveal(opened.focus)
+      listed.current!.querySelector<HTMLElement>(`[data-event="${opened.focus}"]`)?.focus()
+    }
   }, [loaded, opened])
   // Its messages are one Tab stop: the line the focus was on, or else
   // the latest.

@@ -1,6 +1,7 @@
 // Browser notifications (SPEC §12.16): of what is unseen in the home
 // buckets that notify, as urgently as their badges say, one per
-// conversation or room, which a click opens, taken back once it is not;
+// conversation or room, which a click opens (a room at its message, in
+// its thread if of one), taken back once it is not;
 // and reminders of events (SPEC §10.2), as Outlook's, which a click opens.
 
 import { useEffect, useRef, useState } from 'preact/hooks'
@@ -9,7 +10,7 @@ import { useServices } from '../context'
 import { displayName, shown } from '../matrix'
 import { before } from '../items'
 import { Icon } from './Icon'
-import { roomPath } from './Room'
+import { roomEventPath, roomPath } from './Room'
 import { calendarPath, defaultView } from './Calendar'
 import { allMailPath } from './App'
 import { date, time } from '../format'
@@ -116,7 +117,7 @@ function shownOf(unseen: Unseen): { title: string; body: string; path: string } 
       return {
         title: unseen.name,
         body: `${displayName(event.sender, event.sender_name)}: ${shown(event).body ?? event.kind}`,
-        path: roomPath(unseen.room),
+        path: roomEventPath(unseen.room, event.id),
       }
     }
     case 'invite': {

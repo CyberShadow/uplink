@@ -132,16 +132,17 @@ function Timeline(props: { room: Room; words: string | null; at: RoomEventId | n
     ...(panel ? { up: () => setPanel(null) } : behind && { up: reading.markRead }),
   })
 
-  /** Shows the event: in its thread; or its line in the timeline, once
-   * loaded and rendered. */
+  /** Shows the event, its line focused: in its thread; or in the
+   * timeline, once loaded and rendered. */
   const show = async (event: RoomEvent) => {
     if (event.thread_root !== null) {
-      setPanel({ type: 'thread', root: event.thread_root, focus: 'box' })
+      setPanel({ type: 'thread', root: event.thread_root, focus: event.id })
       return
     }
     await timeline.loadUntil(event.pos)
     await new Promise(requestAnimationFrame)
     reveal(event.id)
+    lineOf(listed.current!, event.id)?.focus()
   }
   // Opened at a message, it is shown, and its line has the focus, for
   // the keys to act on it.
@@ -153,7 +154,6 @@ function Timeline(props: { room: Room; words: string | null; at: RoomEventId | n
     void matrix.event(room.id, opened_at).then(async (event) => {
       if (!current || event === null) return
       await showing.current(event)
-      lineOf(listed.current!, event.id)?.focus()
     })
     return () => {
       current = false
@@ -367,10 +367,11 @@ type Panel =
   | { type: 'message'; event: RoomEventId }
 
 /** A thread, as opened: each time, anew, even one already open, for it
- * to give the focus to its box, or to its first message. */
+ * to give the focus to its box, to its first message, or to one of its
+ * messages, shown. */
 export interface ThreadOpened {
   root: RoomEventId
-  focus: 'box' | 'first'
+  focus: 'box' | 'first' | RoomEventId
 }
 
 /** The rows of a timeline, or a thread, and the sends that follow; and,
