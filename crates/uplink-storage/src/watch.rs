@@ -43,8 +43,9 @@ unsafe extern "C" fn finished(
     #[cfg(any(test, feature = "scan-guard"))]
     crate::guard::check(stmt);
     if ns >= SLOW_NS {
+        // As written, quoted: of its lines joined, a `--` comment would
+        // take the rest.
         let sql = text(ffi::sqlite3_sql(stmt));
-        let sql = sql.split_whitespace().collect::<Vec<_>>().join(" ");
         let loops: Vec<String> = loops
             .iter()
             .map(|l| format!("{}: {} rows", l.explain, l.visited))
@@ -55,7 +56,7 @@ unsafe extern "C" fn finished(
             scanned,
             sorted,
             loops = loops.join("; "),
-            "slow statement: {sql}"
+            "slow statement: {sql:?}"
         );
     }
     0
