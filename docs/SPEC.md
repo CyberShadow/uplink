@@ -667,6 +667,15 @@ CREATE TABLE matrix_event (
   pos          INTEGER NOT NULL,     -- where it is in the timeline (V0028, §9.2)
   UNIQUE (room, event_id)
 );
+-- Each sender of an event stored, by each name it was stored with (''
+-- of none), kept by triggers on matrix_event as events are stored or
+-- named (V0083): what `from:` finds senders by (§8.7), of whose messages
+-- matrix_event_messages_of_sender (sender, room) finds those of each room.
+CREATE TABLE matrix_sender (
+  sender TEXT NOT NULL,
+  name   TEXT NOT NULL,
+  PRIMARY KEY (sender, name)
+) WITHOUT ROWID;
 CREATE TABLE matrix_gap (      -- events missing before an event (V0028)
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   room         INTEGER NOT NULL REFERENCES matrix_room(id),
@@ -2466,7 +2475,11 @@ of its root, `matrix_thread_read`'s key, and against the account's own
 latest of the thread, `matrix_event_thread_by_sender`, V0081: neither
 reads the thread) (the home
 view's buckets, and their badges on every change, cost what is unread,
-not the history). Of to-dos: `due:` (`today`, `tomorrow` or a
+not the history); else, of words they require, by the full-text index;
+else, of a sender they require (`from:`, `from:me`), by the senders it
+names, of `matrix_sender` (V0083: each sender stored, by each name it
+was stored with), and their messages, by `matrix_event_messages_of_sender`,
+so that a sender's search costs its messages, not every message's. Of to-dos: `due:` (`today`, `tomorrow` or a
 date), `is:overdue` (open, and due before today), `has:due`, `is:done`,
 and dates, of its creation; done ones are left out unless the query
 names `is:done` outside a negation, as Trash is. Of events: `account:`

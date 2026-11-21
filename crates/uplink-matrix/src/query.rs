@@ -676,7 +676,8 @@ impl Search {
     /// SQL from `FROM` of the messages, `e` of room `r`, `condition`
     /// holds of: room by room, those after a marker by the index of their
     /// positions, if it holds only of those; else, of words it requires,
-    /// those with them, by the full-text index.
+    /// those with them, by the full-text index; else, of a sender it
+    /// requires, the senders' messages, by their index.
     fn scan(&mut self, condition: &Cond) -> String {
         let rooms = self
             .rooms
@@ -711,10 +712,21 @@ impl Search {
             }
             (None, None) => {
                 let matches = self.sql.render(condition);
-                format!(
-                    "FROM {marked} r CROSS JOIN matrix_event e
-                     WHERE e.room = r.id AND {message} AND {matches}"
-                )
+                match condition.sender() {
+                    Some(sender) => {
+                        let senders = self.sql.senders(sender);
+                        format!(
+                            "FROM {marked} r
+                             CROSS JOIN matrix_event e INDEXED BY matrix_event_messages_of_sender
+                             WHERE e.sender IN {senders} AND e.room = r.id AND {message}
+                               AND {matches}"
+                        )
+                    }
+                    None => format!(
+                        "FROM {marked} r CROSS JOIN matrix_event e
+                         WHERE e.room = r.id AND {message} AND {matches}"
+                    ),
+                }
             }
         }
     }
@@ -889,6 +901,17 @@ impl Cond {
         }
     }
 
+    /// The sender it requires of a message, if it does: what bounds a
+    /// search to the sender's messages.
+    fn sender(&self) -> Option<Sender<'_>> {
+        match self {
+            Cond::Sender(text) => Some(Sender::Having(text)),
+            Cond::Mine => Some(Sender::Mine),
+            Cond::And(all) => all.iter().find_map(Cond::sender),
+            _ => None,
+        }
+    }
+
     /// The markers a message it holds of is after one of, if any is:
     /// what bounds a search to what is after them.
     fn markers(&self) -> Option<BTreeSet<Marker>> {
@@ -903,6 +926,15 @@ impl Cond {
             _ => None,
         }
     }
+}
+
+/// A sender a condition requires (of [`Cond::sender`]).
+#[derive(Clone, Copy)]
+enum Sender<'a> {
+    /// One whose id or name has this (`Cond::Sender`).
+    Having(&'a str),
+    /// One of the accounts (`Cond::Mine`).
+    Mine,
 }
 
 /// SQL of a condition on a message `e` of room `r`, and its parameters.
@@ -927,6 +959,22 @@ impl Sql {
             .map(|(_, mxid)| self.param(mxid))
             .collect();
         format!("({})", mine.join(", "))
+    }
+
+    /// SQL of the senders `sender` is of: of a text, those whose id, or a
+    /// name they were stored with, has it (of whose messages the condition
+    /// then tells which were sent so).
+    fn senders(&mut self, sender: Sender) -> String {
+        match sender {
+            Sender::Having(text) => {
+                let p = self.param(having(text));
+                format!(
+                    "(SELECT s.sender FROM matrix_sender s
+                      WHERE s.sender LIKE {p} ESCAPE '\\' OR s.name LIKE {p} ESCAPE '\\')"
+                )
+            }
+            Sender::Mine => self.mine(),
+        }
     }
 
     /// The Matrix id of `r`'s account.

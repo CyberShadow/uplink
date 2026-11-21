@@ -3369,6 +3369,62 @@ async fn listing_rooms_costs_as_the_rooms_not_their_history() {
     );
 }
 
+/// Searching rooms' messages by their sender works through the senders
+/// it names, and their messages, by their index: as much however many
+/// messages others sent.
+#[tokio::test]
+async fn searching_by_sender_costs_as_the_senders_messages_not_all() {
+    use uplink_storage::work::Work;
+
+    // 10 rooms, each of one message from Carol and `others` from Bob.
+    async fn work_of(others: usize) -> u64 {
+        let db = Db::new();
+        let synced = (0..10)
+            .map(|r| {
+                let events: Vec<ObservedEvent> = (0..=others)
+                    .map(|m| {
+                        let raw = json!({
+                            "type": "m.room.message",
+                            "event_id": format!("$e{r}-{m}"),
+                            "sender": if m == 0 { "@carol:example.org" } else { "@bob:example.org" },
+                            "origin_server_ts": 1_700_000_000_000_i64 + (m * 10 + r) as i64,
+                            "content": { "msgtype": "m.text", "body": "hi" },
+                        });
+                        ObservedEvent::parse(&raw.to_string(), None, Encryption::None).unwrap()
+                    })
+                    .collect();
+                joined(&format!("!r{r}:example.org"), events)
+            })
+            .collect();
+        db.observe(Synced {
+            next_batch: "next".into(),
+            follows: false,
+            packs: None,
+            as_of: db.as_of(),
+            rooms: synced,
+        })
+        .await
+        .unwrap();
+        // With the statistics a database of them has (SPEC §4.2).
+        uplink_storage::open(db._dir.path()).unwrap();
+        let mut conn = uplink_storage::open_reader(db._dir.path()).unwrap();
+        let work = Work::default();
+        work.count_on(&conn);
+        let tx = conn.transaction().unwrap();
+        let rooms = crate::query::Rooms::of(&db.rooms, &tx).unwrap();
+        let query = uplink_query::parse("from:carol", 0).unwrap();
+        let (steps, found) = work.of(|| rooms.matching(&tx, &query).unwrap());
+        assert_eq!(found.len(), 10);
+        assert!(found.iter().all(|g| g.hits.as_ref().unwrap().count == 1));
+        steps
+    }
+    let (few, many) = (work_of(10).await, work_of(200).await);
+    assert!(
+        (many as f64) < 1.5 * few as f64,
+        "of 10 messages from others {few} steps, of 200 {many}"
+    );
+}
+
 mod drafts {
     use super::*;
     use uplink_protocol::{
