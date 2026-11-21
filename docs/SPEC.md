@@ -3431,7 +3431,8 @@ which a verified device gives.
   push rules as its client evaluates them on sync (the SDK's push
   actions, of an encrypted event once decrypted, also late; V0032:
   `matrix_event.notify`, `highlight`; events stored before are
-  neither). But a thread's message: the SDK evaluates the rules of
+  neither; V0085: those that notify are found by their own index, as
+  V0059's are of those that highlight). But a thread's message: the SDK evaluates the rules of
   thread subscriptions (MSC4306, §9.2:
   `.io.element.msc4306.rule.unsubscribed_thread`, which mutes a thread
   not followed but for mentions, before a room's rules;
