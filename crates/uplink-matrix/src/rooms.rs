@@ -2343,12 +2343,14 @@ pub fn listed_events(
     events: &[RoomEventId],
 ) -> Result<Vec<RoomEvent>> {
     let ids = serde_json::to_string(&events.iter().map(|e| e.0).collect::<Vec<_>>())?;
+    // By their ids (`+room`: not by the room's index of positions, which
+    // walks every event of the room for the order).
     query_events(
         tx,
         room,
         &format!(
             "SELECT {COLUMNS} FROM matrix_event e
-             WHERE e.room = ?1 AND e.id IN (SELECT value FROM json_each(?2)) AND {LISTED}
+             WHERE +e.room = ?1 AND e.id IN (SELECT value FROM json_each(?2)) AND {LISTED}
              ORDER BY e.pos"
         ),
         params![room.0, ids],
