@@ -10,6 +10,7 @@ pub use rusqlite;
 pub mod seal;
 pub mod store;
 pub mod work;
+mod watch;
 
 mod embedded {
     refinery::embed_migrations!("migrations");
@@ -156,6 +157,7 @@ const READER_CACHE_KIB: i64 = 2000;
 /// The settings of SPEC §4.2 that are of each connection, not of the
 /// database.
 fn configure(conn: &Connection, cache_kib: i64) -> Result<()> {
+    watch::watch(conn);
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.pragma_update(None, "cache_size", -cache_kib)?;
     Ok(())

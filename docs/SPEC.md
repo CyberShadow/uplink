@@ -453,6 +453,12 @@ level. With `~1 M` messages that's ~4 K files per dir, fine for ext4/btrfs.
   the writer, before a write once 10,000 rows changed since: statistics
   of a table gathered while it was small (a new database, an account's
   first sync) would have it planned for as small as it grows.
+- Each connection's statements are watched as they finish
+  (`uplink_storage::watch`, by `sqlite3_trace_v2`): one of 100 ms or more
+  is logged, a warning, with its steps, full-scan steps and sorts, and
+  each loop of its plan with the rows it went through (SQLite's scan
+  status, of a SQLite built with `SQLITE_ENABLE_STMT_SCANSTATUS`, as
+  nixpkgs' is), so that what is slow in use names its statement and loop.
 - One write connection, owned by the op dispatcher and used from the tokio
   blocking pool; read connections added as queries need them.
 - All writes serialized through the op dispatcher; read connections run in
