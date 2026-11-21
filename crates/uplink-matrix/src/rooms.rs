@@ -1468,9 +1468,10 @@ pub fn rooms(
     };
     let sql = format!(
             "SELECT r.id, r.account_id, r.room_id, r.name, r.encrypted, r.membership,
-                    -- Of the main timeline, and of threads followed.
-                    (SELECT count(*) FROM matrix_event e
-                     WHERE {unread} AND ({MAIN} OR {followed})),
+                    -- Of the main timeline, and of threads followed, so
+                    -- far.
+                    (SELECT count(*) FROM (SELECT 1 FROM matrix_event e
+                     WHERE {unread} AND ({MAIN} OR {followed}) LIMIT {counted})),
                     (SELECT max(ts) FROM matrix_event e WHERE e.room = r.id),
                     r.read_up_to, r.desired, r.membership_field, r.space, r.avatar,
                     -- In the space's order: by `order`, those without last.
@@ -1513,6 +1514,7 @@ pub fn rooms(
             after_fully = after(Marker::FullyRead),
             unread = after(Marker::Read),
             followed = crate::follows::FOLLOWED,
+            counted = uplink_protocol::matrix::ROOM_UNREAD_COUNTED,
             shown_order = space_order::SHOWN,
             shown_tags = room_tags::SHOWN,
             fetched = fetched_whole("?3"),

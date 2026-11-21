@@ -5,6 +5,7 @@
 
 import type { ComponentChildren } from 'preact'
 import type { CalendarEvent, Conversation, Identity, Room, RoomEvent, RoomHits, Sender, Todo } from '../generated/protocol'
+import { ROOM_UNREAD_COUNTED } from '../generated/protocol'
 import { useServices } from '../context'
 import { brief, date } from '../format'
 import { isOwn } from '../identities'
@@ -134,7 +135,7 @@ function roomParts(room: Room, hits: RoomHits | null, me: string): Parts {
     counts: (
       <>
         <Badge count={room.highlighted} tone="alert" prefix="@" title="Mentioning you" />
-        <UnreadOf unread={room.unread} one={false} class={styles.badge} />
+        <UnreadOf unread={room.unread} one={false} class={styles.badge} counted={ROOM_UNREAD_COUNTED} />
       </>
     ),
     when: at === null ? '' : brief(at),
@@ -182,12 +183,19 @@ export function ConversationCells(props: { conversation: Conversation }) {
 
 /** Of a conversation (or a room), how many of its messages are unread,
  * at its row's end, apart from the count after its senders: unless it
- * has `one` message, whose being unread the row's bold says. */
-export function UnreadOf(props: { unread: number; one: boolean; class: string }) {
+ * has `one` message, whose being unread the row's bold says; counted
+ * only so far, if `counted` (a room's). */
+export function UnreadOf(props: { unread: number; one: boolean; class: string; counted?: number }) {
   if (props.unread === 0 || props.one) return null
+  const title =
+    props.unread === props.counted
+      ? `More than ${(props.unread - 1).toLocaleString()} unread`
+      : props.unread === 1
+        ? '1 unread'
+        : `${props.unread} unread`
   return (
     <span class={props.class}>
-      <Badge count={props.unread} tone="unread" title={props.unread === 1 ? '1 unread' : `${props.unread} unread`} />
+      <Badge count={props.unread} tone="unread" title={title} counted={props.counted} />
     </span>
   )
 }

@@ -1077,7 +1077,8 @@ export type Room = { id: RoomId, account: string,
 room_id: string, name: string, encrypted: boolean, membership: Membership, 
 /**
  * Messages from others after the read marker (counting those that
- * could not be decrypted).
+ * could not be decrypted), counted up to [`ROOM_UNREAD_COUNTED`]:
+ * that many is at least as many.
  */
 unread: number, 
 /**
@@ -1851,5 +1852,8 @@ export type EventChangeKind = "create" | "update" | "delete";
  */
 export type CalendarChanged = { account: string, };
 
+/** How far a room's unread count counts: that many is at least as many. */
+export const ROOM_UNREAD_COUNTED = 1000
+
 /** Of these types: what `Hello` says the client speaks. */
-export const PROTOCOL_VERSION = "e95552027b98fac8"
+export const PROTOCOL_VERSION = "fec9cef75f800c12"

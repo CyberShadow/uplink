@@ -373,6 +373,16 @@ async fn events_are_stored_once_and_counted_unread() {
 }
 
 #[tokio::test]
+async fn unread_messages_are_counted_so_far() {
+    let db = Db::new();
+    let counted = uplink_protocol::matrix::ROOM_UNREAD_COUNTED;
+    let ids: Vec<String> = (0..=counted).map(|i| format!("${i}")).collect();
+    let events: Vec<(&str, &str)> = ids.iter().map(|id| (id.as_str(), "@bob:x")).collect();
+    db.sync(&events, &[]).await;
+    assert_eq!(db.room().await.unread, counted, "one more is not counted");
+}
+
+#[tokio::test]
 async fn unread_messages_that_notify_or_highlight_are_counted() {
     // Synced since `message`s are sent.
     let sent = 1_700_000_000_000;

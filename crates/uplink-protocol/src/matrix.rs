@@ -65,6 +65,11 @@ pub enum MembershipChange {
     Leave,
 }
 
+/// How far a room's unread count counts (`Room::unread`): further would
+/// cost a walk of every one, on each list of rooms, of tens of thousands
+/// in a busy room never read.
+pub const ROOM_UNREAD_COUNTED: u32 = 1000;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct Room {
@@ -76,7 +81,8 @@ pub struct Room {
     pub encrypted: bool,
     pub membership: Membership,
     /// Messages from others after the read marker (counting those that
-    /// could not be decrypted).
+    /// could not be decrypted), counted up to [`ROOM_UNREAD_COUNTED`]:
+    /// that many is at least as many.
     pub unread: u32,
     /// Of those, of the main timeline and threads, how many notify, and
     /// how many highlight (mention the account, or a keyword), by the

@@ -10,4 +10,11 @@ describe('Badge', () => {
     rerender(<Badge count={0} tone="alert" title="Mentioning you" />)
     expect(container.textContent).toBe('')
   })
+
+  it('counted only so far, shows that many as more than one less', () => {
+    const { container, rerender } = render(<Badge count={1000} tone="unread" title="Unread" counted={1000} />)
+    expect(container.textContent).toBe(`${(999).toLocaleString()}+`)
+    rerender(<Badge count={999} tone="unread" title="Unread" counted={1000} />)
+    expect(container.textContent).toBe((999).toLocaleString())
+  })
 })

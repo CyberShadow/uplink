@@ -225,5 +225,9 @@ fn declarations() -> String {
         EventChangeKind,
         CalendarChanged,
     );
+    out.push_str(&format!(
+        "\n/** How far a room's unread count counts: that many is at least as many. */\n\
+         export const ROOM_UNREAD_COUNTED = {ROOM_UNREAD_COUNTED}\n"
+    ));
     out
 }

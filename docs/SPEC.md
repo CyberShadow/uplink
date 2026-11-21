@@ -3423,8 +3423,10 @@ which a verified device gives.
   news (§12.15): the history stored of before uplink synced the account
   is no more unread than it notifies (by the conditions queries find
   messages by, §8.7: `rooms::message`, `rooms::after`; `is:new` is
-  after the fully-read marker alike). The homeserver's notification
-  counts are not used, since they
+  after the fully-read marker alike), counted up to 1,000
+  (`ROOM_UNREAD_COUNTED`; shown as `999+`): an exact count walks every
+  one, tens of thousands in a busy room never read, on each list of
+  rooms. The homeserver's notification counts are not used, since they
   could not follow an undo. Of those, of the main timeline and threads,
   a room counts those that notify (`notifying`) and highlight
   (`highlighted`: mention the account, or a keyword), by the account's

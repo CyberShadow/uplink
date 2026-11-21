@@ -8,13 +8,14 @@ import styles from './Badge.module.css'
 export type BadgeTone = 'alert' | 'notice' | 'unread'
 
 /** A count in a pill, at the end of a row or a nav place, whole (only
- * the favicon's, of a few pixels, stops at `99+`); none of 0. */
-export function Badge(props: { count: number; tone: BadgeTone; title: string; prefix?: string }) {
+ * the favicon's, of a few pixels, stops at `99+`); none of 0. Of a
+ * count `counted` only so far, that many is more than one less. */
+export function Badge(props: { count: number; tone: BadgeTone; title: string; prefix?: string; counted?: number }) {
   if (props.count === 0) return null
   return (
     <span class={`${styles.badge} ${styles[props.tone]}`} title={props.title}>
       {props.prefix}
-      {props.count.toLocaleString()}
+      {props.count === props.counted ? `${(props.count - 1).toLocaleString()}+` : props.count.toLocaleString()}
     </span>
   )
 }
