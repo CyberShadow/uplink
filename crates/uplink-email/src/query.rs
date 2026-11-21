@@ -652,7 +652,9 @@ pub fn count(
     if matches!(condition, Condition::Const(false)) {
         return Ok(0);
     }
-    let (from, condition) = newest(tx, &scope, condition)?;
+    let Newest {
+        from, condition, ..
+    } = newest(tx, &scope, condition)?;
     let count: i64 = tx.query_row(
         &format!("SELECT count(*) FROM {from} WHERE {condition}"),
         [],
@@ -692,7 +694,10 @@ pub fn placed(
     if matches!(condition, Condition::Const(false)) {
         return Ok(vec![]);
     }
-    let (from, condition) = newest(tx, &scope, condition)?;
+    // Not walked newest first: the unseen are found by their ids.
+    let Newest {
+        from, condition, ..
+    } = newest(tx, &scope, condition)?;
     // Home holds every conversation of its buckets, so those it showed
     // are seen: the unseen are only those after (and the rest is not
     // walked, which may be most of the mailbox).
@@ -711,7 +716,10 @@ pub fn placed(
         ),
     };
     // The conversations once, by their newest entries; their entries by
-    // their thread (by its index); and their labels.
+    // their thread (by its index); and their labels, by their entries.
+    // Joined in that order (`CROSS JOIN`): the planner, not knowing how
+    // few the newest are, would rather go through every entry's thread
+    // and every label's entries.
     let mut stmt = tx.prepare(&format!(
         "WITH seen_mail (place, mail) AS (SELECT key, value FROM json_each(?1)),
          newest AS MATERIALIZED (
@@ -721,11 +729,11 @@ pub fn placed(
            SELECT id, id FROM newest WHERE thread_id IS NULL
            UNION ALL
            SELECT n.id, m.id FROM newest n
-           JOIN mail_entry m ON m.account_id = n.account_id AND m.thread_id = n.thread_id
+           CROSS JOIN mail_entry m ON m.account_id = n.account_id AND m.thread_id = n.thread_id
            WHERE {scope}),
          labelled AS MATERIALIZED (
            SELECT DISTINCT mb.conversation, el.label FROM members mb
-           JOIN entry_label el ON el.entry = mb.entry AND el.desired),
+           CROSS JOIN entry_label el ON el.entry = mb.entry AND el.desired),
          label_seen AS MATERIALIZED (
            SELECT l.conversation, max(s.mail) AS mark FROM labelled l
            JOIN seen_mail s ON s.place = 'label:' || l.label
@@ -785,11 +793,13 @@ pub fn unseen(
     if matches!(condition, Condition::Const(false)) {
         return Ok(vec![]);
     }
-    // Home holds them all: those after it only, by the key's index.
+    // Home holds them all: those after it only, by the key (`NOT
+    // INDEXED`: not walked newest first through the whole mailbox to find
+    // the few after it).
     let home = seen.get("home").copied().unwrap_or(0);
     let mut stmt = tx.prepare(&format!(
         "WITH seen_mail (place, mail) AS (SELECT key, value FROM json_each(?1))
-         SELECT {ENTRY_COLUMNS} FROM mail_entry e JOIN message m ON m.id = e.message
+         SELECT {ENTRY_COLUMNS} FROM mail_entry e NOT INDEXED JOIN message m ON m.id = e.message
          WHERE e.id > ?2 AND {scope_e} AND ({condition_e})
            AND e.received_at >= (SELECT a.news_since FROM account a WHERE a.id = e.account_id)
            AND e.id > coalesce(
@@ -855,7 +865,9 @@ pub fn matching(
     if matches!(condition, Condition::Const(false)) {
         return Ok(vec![]);
     }
-    let (from, condition) = newest(tx, &scope, condition)?;
+    let Newest {
+        from, condition, ..
+    } = newest(tx, &scope, condition)?;
     let newest = tx
         .prepare(&format!(
             "SELECT e.id, e.account_id, e.thread_id FROM {from} WHERE {condition}"
@@ -929,7 +941,16 @@ fn page(
     after: Option<ListPosition>,
     limit: u32,
 ) -> Result<Vec<Conversation>> {
-    let (from, condition) = newest(tx, scope, condition)?;
+    let Newest {
+        from,
+        condition,
+        walk,
+    } = newest(tx, scope, condition)?;
+    // Of many, newest first by the index, as far as the page.
+    let from = match walk {
+        Some(index) => format!("{from} INDEXED BY {index}"),
+        None => from,
+    };
     // Positions compare as (received_at, entry); the first page starts
     // after the greatest possible one.
     let after = after.unwrap_or(ListPosition {
@@ -952,10 +973,20 @@ fn page(
     conversations_of(tx, scope, latest)
 }
 
-/// `FROM …` and `WHERE …` of the newest entries in scope of the
-/// conversations with an entry in scope that meets `condition`, naming
-/// them `e`.
-fn newest(tx: &Transaction, scope: &ListScope, condition: Condition) -> Result<(String, String)> {
+/// The newest entries in scope of the conversations with an entry in
+/// scope that meets some condition: `FROM {from} WHERE {condition}`,
+/// naming them `e`.
+struct Newest {
+    from: String,
+    condition: String,
+    /// Of too many to sort, the index of `e` that walks them newest
+    /// first, for a page of them.
+    walk: Option<&'static str>,
+}
+
+/// The `Newest` of the conversations with an entry in scope that meets
+/// `condition`.
+fn newest(tx: &Transaction, scope: &ListScope, condition: Condition) -> Result<Newest> {
     let scope_sql = |x: &str| in_scope(scope, x);
     let mut conjuncts = match condition {
         Condition::And(all) => all,
@@ -1060,13 +1091,13 @@ fn newest(tx: &Transaction, scope: &ListScope, condition: Condition) -> Result<(
         }
         _ => None,
     };
-    let (from, condition) = match sorted {
+    Ok(match sorted {
         // The conversations of the candidates, by their newest entries.
         Some((at, from, condition)) => {
             conjuncts.remove(at);
             let rest = Condition::And(conjuncts);
-            (
-                format!(
+            Newest {
+                from: format!(
                     "(SELECT DISTINCT
                         CASE WHEN c.thread_id IS NULL THEN c.id
                         ELSE (SELECT n.id FROM mail_entry n
@@ -1080,13 +1111,14 @@ fn newest(tx: &Transaction, scope: &ListScope, condition: Condition) -> Result<(
                     rest_c = rest.sql("c"),
                     scope_c = scope_sql("c"),
                 ),
-                "1".to_owned(),
-            )
+                condition: "1".to_owned(),
+                walk: None,
+            }
         }
         // Entries that are their conversation's newest, and whose
         // conversation has an entry that meets the condition, walked
-        // newest first by an index: an account's, if the condition is of
-        // one, since its conversations are.
+        // newest first, for a page, by an index: an account's, if the
+        // condition is of one, since its conversations are.
         _ => {
             let (index, walked) = match conjuncts.iter().find_map(|c| match c {
                 Condition::Account(account) => Some(account),
@@ -1104,9 +1136,9 @@ fn newest(tx: &Transaction, scope: &ListScope, condition: Condition) -> Result<(
                 conjuncts.into_iter().partition(Condition::of_conversation);
             let condition = Condition::And(of_entries);
             let of_conversation = Condition::And(of_conversation).sql("e");
-            (
-                format!("mail_entry e INDEXED BY {index}"),
-                format!(
+            Newest {
+                from: "mail_entry e".to_owned(),
+                condition: format!(
                     "{walked} AND {scope_e}
                      AND (e.thread_id IS NULL
                           OR NOT EXISTS (SELECT 1 FROM mail_entry n
@@ -1127,10 +1159,10 @@ fn newest(tx: &Transaction, scope: &ListScope, condition: Condition) -> Result<(
                     matches_e = condition.sql("e"),
                     matches_x = condition.sql("x"),
                 ),
-            )
+                walk: Some(index),
+            }
         }
-    };
-    Ok((from, condition))
+    })
 }
 
 /// The conversations whose newest entries in scope are `latest`.

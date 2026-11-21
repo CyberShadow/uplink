@@ -44,7 +44,10 @@ pub fn index_attachments(
     store: &Store,
 ) -> Result<usize> {
     let pending: Vec<(i64, String)> = conn
-        .prepare("SELECT id, preferred_variant FROM message WHERE has_attachments IS NULL")?
+        .prepare(
+            "SELECT id, preferred_variant FROM message INDEXED BY message_attachments_unindexed
+             WHERE has_attachments IS NULL",
+        )?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
     if !pending.is_empty() {

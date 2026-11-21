@@ -546,6 +546,8 @@ CREATE TABLE message (
                                             -- indexed, at startup, for
                                             -- messages stored before
 );
+-- (V0084) Those startup indexes, found without a scan of every message.
+CREATE INDEX message_attachments_unindexed ON message(id) WHERE has_attachments IS NULL;
 
 -- One distinct copy of a message, stored at mail/<sha[0:2]>/<sha>.eml.
 CREATE TABLE message_variant (
