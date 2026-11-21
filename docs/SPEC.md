@@ -2493,8 +2493,10 @@ conversation's latest entry's receipt, a room's latest message matched
 `lastModifiedDateTime`); ties by kind (mail, rooms, to-dos, events),
 then id, newest first. `after` is the position of the last item of the
 previous page, `next` that of this one's if there are more. A room its
-messages decide is one item. If the query seeks particular messages (by
-their words, sender or recipient, or time, outside a negation), it has
+messages decide is one item. If what the query asks of messages (its
+terms of other kinds false of them: Urgent's alternative of mail,
+`… to:me`, asks nothing) seeks particular ones (by their words,
+sender, or time, outside a negation), it has
 its hits (`RoomHits { count, latest }`: how many of its messages match,
 and the latest of them), and opens that search of it (§12.11). Else
 (`is:unread`, `is:new`, `is:mention`, `is:notifying` alone, as home's

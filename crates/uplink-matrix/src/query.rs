@@ -29,19 +29,6 @@ use crate::{
     service::ConfiguredAccount,
 };
 
-/// Whether `query` seeks particular messages: by their words, sender or
-/// recipient, or time, outside a negation. A query that names only what
-/// state a room's messages are in (`is:unread`, `is:new`, `is:mention`,
-/// `is:notifying`) finds the room, which opens at them anyway.
-fn seeks(query: &Query) -> bool {
-    uplink_query::names(query, &|term| {
-        matches!(
-            term,
-            Term::Text { .. } | Term::Me(_) | Term::After(_) | Term::Before(_)
-        )
-    })
-}
-
 /// The rooms of some accounts, as listed, to match queries against: read
 /// once for as many queries, as the home view's buckets are.
 pub struct Rooms {
@@ -83,7 +70,8 @@ fn scope(query: &Query) -> Option<Vec<i64>> {
 }
 
 /// A room a query matches: by its own terms, or by its messages, which
-/// are then its `hits` if the query seeks particular messages (`seeks`);
+/// are then its `hits` if the query seeks particular messages
+/// ([`Cond::seeks`]);
 /// else, as of its own terms, the room is what was found.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Group {
@@ -173,6 +161,7 @@ impl Rooms {
         self.resolve(tx, query, scope(query).as_deref())?;
         let (mut groups, undecided) = self.decided(query);
         if let Some(mut search) = self.search(query, &undecided, true) {
+            let seeks = search.condition.seeks();
             let sql = format!(
                 "SELECT e.room, count(*), max(e.pos), e.id {from} GROUP BY e.room",
                 from = search.from(),
@@ -184,7 +173,6 @@ impl Rooms {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                 })?
                 .collect::<Result<_, _>>()?;
-            let seeks = seeks(query);
             for (id, count, _, latest) in found {
                 let room = undecided
                     .iter()
@@ -910,6 +898,32 @@ impl Cond {
             Cond::And(all) => all.iter().find_map(Cond::sender),
             _ => None,
         }
+    }
+
+    /// Whether it seeks particular messages: by their words, sender, or
+    /// time, outside a negation. One that says only what state they are
+    /// in (`is:unread`, `is:new`, `is:mention`, `is:notifying`) finds the
+    /// room, which opens at them anyway. Of it as folded, not of the
+    /// query: an alternative of other kinds (home's Urgent's of mail,
+    /// `in:inbox … to:me`) is of no message, so seeks none.
+    fn seeks(&self) -> bool {
+        fn within(cond: &Cond, positive: bool) -> bool {
+            match cond {
+                Cond::And(all) | Cond::Or(all) => all.iter().any(|c| within(c, positive)),
+                Cond::Not(c) => within(c, !positive),
+                Cond::Text(_) | Cond::Sender(_) | Cond::Mine | Cond::After(_) | Cond::Before(_) => {
+                    positive
+                }
+                Cond::Const(_)
+                | Cond::Unread
+                | Cond::New
+                | Cond::Highlights
+                | Cond::Notifies
+                | Cond::Followed
+                | Cond::Rooms(_) => false,
+            }
+        }
+        within(self, true)
     }
 
     /// The markers a message it holds of is after one of, if any is:

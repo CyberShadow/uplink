@@ -3086,6 +3086,12 @@ mod query {
             [room("Ops"), room("Team chat")]
         );
         assert_eq!(groups("is:mention is:new is:unread"), [room("Team chat")]);
+        // An alternative of mail seeks no message, though it names a
+        // recipient, as home's Urgent does.
+        assert_eq!(
+            groups("(in:inbox is:unread is:important to:me) OR (is:mention is:new)"),
+            [room("Ops"), room("Team chat")]
+        );
         // Of a time, they are sought.
         assert_eq!(
             groups("is:mention is:new after:1970-01-01"),
