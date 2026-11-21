@@ -795,13 +795,18 @@ function ThreadSummaryButton(props: { room: Room; summary: ThreadSummary; open: 
   )
 }
 
-/** Scrolls to the event's line, if on show, and highlights it a while. */
+/** Scrolls to the event's line in the timeline, if on show, and
+ * highlights it a while. */
 export function reveal(event: RoomEventId) {
   const target = document.getElementById(`event-${event}`)
-  if (!target) return
-  target.scrollIntoView({ block: 'center' })
-  target.classList.add(styles.highlight)
-  setTimeout(() => target.classList.remove(styles.highlight), 2000)
+  if (target) revealLine(target)
+}
+
+/** Scrolls to the line, and highlights it a while. */
+export function revealLine(line: HTMLElement) {
+  line.scrollIntoView({ block: 'center' })
+  line.classList.add(styles.highlight)
+  setTimeout(() => line.classList.remove(styles.highlight), 2000)
 }
 
 /** The reactions to the event: a click on one adds the account's own, or

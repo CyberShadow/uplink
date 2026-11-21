@@ -11,7 +11,7 @@ import { TEXT, shown } from '../matrix'
 import { useStops } from '../regions'
 import { Events, LINE, NO_READERS_BY_EVENT, type ThreadOpened, moveLine, overlaid, rows } from './Room'
 import { Composer, type Mode, useMode } from './RoomComposer'
-import { reveal } from './RoomEvent'
+import { revealLine } from './RoomEvent'
 import styles from './Room.module.css'
 import { SidePanel } from './SidePanel'
 
@@ -58,8 +58,11 @@ export function ThreadPanel(props: {
     else if (opened.focus === 'box') {
       if (composer.current) focusShown(composer.current)
     } else {
-      reveal(opened.focus)
-      listed.current!.querySelector<HTMLElement>(`[data-event="${opened.focus}"]`)?.focus()
+      const line = listed.current!.querySelector<HTMLElement>(`[data-event="${opened.focus}"]`)
+      if (line) {
+        revealLine(line)
+        line.focus()
+      }
     }
   }, [loaded, opened])
   // Its messages are one Tab stop: the line the focus was on, or else

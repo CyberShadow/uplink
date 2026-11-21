@@ -2958,13 +2958,19 @@ describe('room timeline', () => {
     ])
     expect(within(found[1]).getByText('Lunch').tagName).toBe('MARK')
 
-    // One far back: earlier pages load until it shows.
+    // One far back: earlier pages load until it shows, highlighted, its
+    // line focused.
     await user.click(found[1])
     await within(timeline()).findByText('Lunch at noon?')
     expect(line('Lunch at noon?').id).toBe(`event-${old.id}`)
-    // One of a thread: its thread opens.
+    await waitFor(() => expect(document.activeElement).toBe(line('Lunch at noon?')))
+    expect(line('Lunch at noon?').className).toMatch(/highlight/)
+    // One of a thread: its thread opens, at it, as highlighted.
     await user.click(found[0])
-    await within(screen.getByRole('complementary', { name: 'Thread' })).findByText('lunch then')
+    const thread = screen.getByRole('complementary', { name: 'Thread' })
+    const reply = (await within(thread).findByText('lunch then')).closest('li')!
+    await waitFor(() => expect(document.activeElement).toBe(reply))
+    expect(reply.className).toMatch(/highlight/)
     expect(location.pathname).toBe(`/rooms/${room.id}`)
     expect(screen.getByRole<HTMLInputElement>('searchbox').value).toBe('')
 

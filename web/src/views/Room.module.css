@@ -165,7 +165,8 @@
   box-shadow: inset 3px 0 var(--accent);
 }
 
-.highlight {
+/* Over the line's own background: the line revealed has the focus too. */
+.row.highlight {
   background: var(--focus);
   transition: background 0.3s;
 }
