@@ -3026,9 +3026,10 @@ fn fill_labelled(conn: &mut Connection, messages: i64, labels: fn(i64) -> Vec<&'
 
 /// A page of terms each of many entries but of few in common (home's
 /// Urgent and Important: `in:inbox is:unread is:important`) is found by
-/// the fewest's candidates (SPEC §8): its work is as much however many
-/// more entries the mailbox has of the others, old ones in common that
-/// walking newest first would look through all of it for.
+/// the conversation index (SPEC §8.7), of the conversations with all of
+/// them: its work is as much however many more entries the mailbox has
+/// of the others, old ones in common that walking newest first would
+/// look through all of it for.
 #[test]
 fn a_page_of_few_in_common_costs_as_the_fewest_however_large_the_mailbox() {
     use uplink_storage::work::Work;
@@ -3061,9 +3062,9 @@ fn a_page_of_few_in_common_costs_as_the_fewest_however_large_the_mailbox() {
     );
 }
 
-/// Lists and searches with many candidates walk entries newest first
-/// rather than sorting the candidates; both give the order plain queries
-/// do, page by page.
+/// Lists and searches with many candidates walk the conversation index
+/// newest first rather than sorting the candidates; both give the order
+/// plain queries do, page by page.
 #[test]
 fn large_lists_and_searches_page_in_order() {
     let dir = tempfile::tempdir().unwrap();
@@ -3274,6 +3275,168 @@ fn large_threaded_lists_page_in_order() {
                 .unwrap()];
             std::cmp::Reverse((latest.received_at, latest.id))
         });
+        let mut listed = vec![];
+        let mut after = None;
+        loop {
+            let page = list(&mut conn, query, after, 250);
+            listed.extend(page.conversations.iter().map(|c| {
+                let mut ids: Vec<i64> = c.earlier.iter().map(|m| m.id.0).collect();
+                ids.push(c.latest.id.0);
+                ids
+            }));
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(listed.len(), expected.len(), "{query}");
+        assert_eq!(listed, expected, "{query}");
+    }
+}
+
+/// Lists of Trash, of Spam, of both and of anywhere, of many entries,
+/// walk their conversation indexes (V0086) newest first, each
+/// conversation once, by its newest entry in scope, of the conversations
+/// a plain model lists, in its order: by the millisecond, though the
+/// indexes key their rows by the second, then the entry (and two entries
+/// in a second here came the other way round).
+#[test]
+fn large_lists_of_any_scope_walk_in_order() {
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = uplink_storage::open(dir.path()).unwrap();
+    // Every third in Trash, the others but some in Spam, and some in
+    // both; half in the Inbox; two in each second, the later first.
+    let labels = |id: i64| -> Vec<&'static str> {
+        let mut labels = vec![];
+        if id % 3 == 0 {
+            labels.push("TRASH");
+        }
+        if id % 3 == 1 || id % 10 == 0 {
+            labels.push("SPAM");
+        }
+        if id % 2 == 0 {
+            labels.push("INBOX");
+        }
+        labels
+    };
+    {
+        let tx = conn.transaction().unwrap();
+        tx.execute_batch(
+            "INSERT INTO account (id, kind) VALUES ('a', 'gmail');
+             INSERT INTO label (account_id, external_id, name, system)
+             VALUES ('a', 'INBOX', 'INBOX', 1), ('a', 'TRASH', 'TRASH', 1),
+                    ('a', 'SPAM', 'SPAM', 1);",
+        )
+        .unwrap();
+        for id in 1..=7000i64 {
+            tx.execute(
+                "INSERT INTO message (id, message_id, preferred_variant, subject, from_addr,
+                                      to_addrs, cc_addrs, senders, snippet, has_attachments)
+                 VALUES (?1, ?1 || '@x', ?1, 's', 's@x', '[]', '[]', '[]', '', 0)",
+                [id],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO message_variant (sha256, message, source, size_bytes)
+                 VALUES (?1, ?1, 'a', 1)",
+                [id],
+            )
+            .unwrap();
+            let received_at = id / 2 * 1000 + if id % 2 == 0 { 900 } else { 100 };
+            tx.execute(
+                "INSERT INTO mail_entry (account_id, external_id, message, variant, received_at,
+                                         thread_id)
+                 VALUES ('a', ?1, ?1, ?1, ?2, ?3)",
+                params![id, received_at, threads(id)],
+            )
+            .unwrap();
+            for label in labels(id) {
+                tx.execute(
+                    "INSERT INTO entry_label (entry, label, desired, observed)
+                     SELECT ?1, id, 1, 1 FROM label WHERE external_id = ?2",
+                    params![id, label],
+                )
+                .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+    let rows: Vec<(i64, Option<String>, i64)> = conn
+        .prepare("SELECT id, thread_id, received_at FROM mail_entry")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let key = |id: i64| {
+        let (_, _, received_at) = rows.iter().find(|r| r.0 == id).unwrap();
+        (*received_at, id)
+    };
+    let has = |id: i64, label: &str| labels(id).contains(&label);
+    let hidden = |id: i64| has(id, "TRASH") || has(id, "SPAM");
+    // Each list (each of over 2000 candidates, so walked): its scope, and
+    // what puts a conversation on it.
+    type Test<'a> = (
+        &'static str,
+        Box<dyn Fn(i64) -> bool + 'a>,
+        Box<dyn Fn(i64) -> bool + 'a>,
+    );
+    let tests: Vec<Test> = vec![
+        (
+            "in:trash",
+            Box::new(|id| has(id, "TRASH")),
+            Box::new(|id| has(id, "TRASH")),
+        ),
+        (
+            "in:spam",
+            Box::new(|id| has(id, "SPAM")),
+            Box::new(|id| has(id, "SPAM")),
+        ),
+        ("in:trash OR in:spam", Box::new(hidden), Box::new(hidden)),
+        (
+            "in:trash label:INBOX",
+            Box::new(|id| has(id, "TRASH")),
+            Box::new(|id| has(id, "TRASH") && has(id, "INBOX")),
+        ),
+        (
+            "(in:trash OR in:spam) label:INBOX",
+            Box::new(hidden),
+            Box::new(|id| hidden(id) && has(id, "INBOX")),
+        ),
+        ("in:anywhere", Box::new(|_| true), Box::new(|_| true)),
+        (
+            "in:anywhere label:INBOX",
+            Box::new(|_| true),
+            Box::new(|id| has(id, "INBOX")),
+        ),
+        (
+            "label:INBOX",
+            Box::new(|id| !hidden(id)),
+            Box::new(|id| has(id, "INBOX")),
+        ),
+    ];
+    for (query, scope, matches) in tests {
+        // Conversations of their entries in scope, by their newest,
+        // newest first; the others oldest first, before it.
+        let mut conversations: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+        for (id, thread, _) in rows.iter().filter(|r| scope(r.0)) {
+            let conversation = thread.clone().unwrap_or_else(|| format!("#{id}"));
+            conversations.entry(conversation).or_default().push(*id);
+        }
+        let mut expected: Vec<Vec<i64>> = conversations
+            .into_values()
+            .filter(|c| c.iter().any(|&id| matches(id)))
+            .map(|mut c| {
+                let newest = *c.iter().max_by_key(|&&id| key(id)).unwrap();
+                c.retain(|&id| id != newest);
+                c.sort_by_key(|&id| key(id));
+                c.push(newest);
+                c
+            })
+            .collect();
+        expected.sort_by_key(|c| std::cmp::Reverse(key(*c.last().unwrap())));
         let mut listed = vec![];
         let mut after = None;
         loop {

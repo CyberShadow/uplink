@@ -17,6 +17,8 @@ INSERT INTO sqlite_stat1 VALUES ('entry_label', 'sqlite_autoindex_entry_label_1'
 INSERT INTO sqlite_stat1 VALUES ('image_rule', 'image_rule', '3 3 1');
 INSERT INTO sqlite_stat1 VALUES ('label', 'sqlite_autoindex_label_1', '26 26 1');
 INSERT INTO sqlite_stat1 VALUES ('label_conversation', 'label_conversation', '530000 501 1');
+INSERT INTO sqlite_stat1 VALUES ('mail_conversation_row', 'mail_conversation_row', '440000 439200 3 1');
+INSERT INTO sqlite_stat1 VALUES ('mail_conversation_row', 'sqlite_autoindex_mail_conversation_row_2', '440000 109800 1');
 INSERT INTO sqlite_stat1 VALUES ('mail_entry', 'mail_entry_by_account_received', '540000 1001 1 1');
 INSERT INTO sqlite_stat1 VALUES ('mail_entry', 'mail_entry_by_message', '540000 1');
 INSERT INTO sqlite_stat1 VALUES ('mail_entry', 'mail_entry_by_received', '540000 1 1');

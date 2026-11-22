@@ -494,8 +494,8 @@ level. With `~1 M` messages that's ~4 K files per dir, fine for ext4/btrfs.
   which are as many each run, however busy the machine. A test so
   measures it over a database and one some times larger, and holds the
   ratio to what the design says: as much (a log entry's windows and
-  badges, of however many rooms; a page of the fewest's candidates, of
-  however large a mailbox; the rooms, of however long their histories),
+  badges, of however many rooms; a page of labels of few conversations
+  in common, of however large a mailbox; the rooms, of however long their histories),
   or as many times more (the rooms, of as many times more rooms). The
   writer's is not counted: as tests write, it lists the rooms anew after
   each entry, to check those it keeps.
@@ -640,6 +640,21 @@ CREATE INDEX entry_label_reconciling ON entry_label(entry)
 -- counted last and adds how it counts now, moving `label`'s counts where
 -- a conversation's sum leaves or reaches 0. (Not a pair of before and
 -- after triggers: an upsert that updates fires BEFORE INSERT ones too.)
+
+-- (V0086) Each conversation's labels, in FTS5 indexes (§8.7), kept as
+-- entries change: a row per conversation of a scope, its tokens the
+-- labels some entry of it in the scope has (`l<id>`), its account
+-- (`a<hex>`) and `all`, its rowid its newest entry's, as lists order
+-- them: `received_at / 1000 * 2^30 + id`. `mail_conversation_kept` (of
+-- entries in neither Trash nor Spam), `_anywhere`, `_trash`, `_spam`
+-- (of entries with their account's label). Contentless; they mirror
+-- `mail_conversation_row(account_id, conversation, kind, key, tokens)`,
+-- by its triggers, which the rest keeps: an entry added raises its
+-- conversation's keys, a label added (not Trash's or Spam's) adds its
+-- token; anything else (an entry or a label taken away, an entry's
+-- thread or time changed, Trash or Spam) queues the conversation in
+-- `mail_conversation_reindex`, whose trigger makes its rows anew. An
+-- entry beyond 2^30, or a time beyond 2^33 seconds of 1970, is refused.
 
 -- Full-text index, one row per logical message (rowid = message.id).
 CREATE VIRTUAL TABLE message_fts USING fts5(
@@ -2542,26 +2557,37 @@ since that is one index lookup.
 
 Speed (M10): `message_fts` has prefix indexes (`prefix = '1 2 3'`), so a
 short prefix is one index lookup rather than a merge of every term it
-starts. Results, like lists, are newest first, and a page is found one of
-two ways, by how many candidates there are (counted first, cheaply, of
-each term of the query an index finds: its text, or a label, each by its
-index alone and only as far as it may be the fewest; a label only as far
-as 2001, and of more, told by its conversations kept counted, §4.3, not
-counted again): up to 2000 of the fewest are all sorted; more, and those
-of them that meet the whole query are found, up to 2001, since terms of
-many entries each may have few in common (`in:inbox is:unread
-is:important`, which walking would look through the whole mailbox for):
-up to 2000, and those found are sorted, not looked for again;
-more, and entries are walked newest first by an index
-(`mail_entry(received_at)`, or `(account_id, received_at)` for a query
-of one account) until the page is full, which many candidates make
-quick. A page so costs about 2000 rows at most, or the fewest's, however
-large the mailbox. Label counts are kept by the schema as entries change
-(§4.3), so reading them costs nothing like the mailbox's size; a change
-of labels costs about 0.25 ms more for it. The ignored test
-`speed_of_search_and_listing` measures a 50,000-message mailbox: search
-3–49 ms (words, `OR`, `-`, labels, dates), a page of the Inbox (of
-conversations) 16 ms, All Mail 3 ms, the counts 0.03 ms.
+starts. Results, like lists, are newest first. A page is found one of two ways, by how
+many candidates there are (counted first, cheaply, of each term of the
+query an index finds: its text, or a label, each by its index alone and
+only as far as it may be the fewest; a label only as far as 2001, and of
+more, told by its conversations kept counted, §4.3, not counted again):
+up to 2000 of the fewest are all sorted. More, and the conversations are
+walked newest first by the scope's conversation index (V0086), as far as
+the page and the end of the second of its last (the index keys its rows
+by the second, then the entry; the page is sorted by the millisecond, as
+lists are, and each row is of its conversation's newest entry so): those
+of its rows with the query's labels and account, as far
+as `AND` and `OR` hold them (not what it lacks, since an entry may lack
+a label another entry of its conversation has), FTS5 intersecting their
+lists of rows, so that labels of many entries each but of few in common
+(`in:inbox is:unread is:important`) cost as the few; and of each row the
+whole query is asked of its conversation's entries in scope, by the
+thread's index, as `has:(…)` asks it (the tokens are of the labels some
+entry has, not one all of them). Of no label, but text, those of the
+fewest that meet the whole query are found first, up to 2001: up to
+2000, and those are sorted, not looked for again. A list of Trash and
+Spam both walks both indexes at once (by rowid, merged), a conversation
+by its newest row of the two. A page so costs about 2000 rows at most,
+or the conversations walked to fill it, however large the mailbox.
+Label counts are kept by the schema as entries change (§4.3), so reading
+them costs nothing like the mailbox's size; a change of labels costs
+about 0.25 ms more for it, and the conversation indexes about 0.3 ms an
+entry stored (an entry added, then its labels: each a row's change). The
+ignored test `speed_of_search_and_listing` measures a 50,000-message
+mailbox: search 6–72 ms (words, `OR`, `-`, labels, dates), a page of the
+Inbox (of conversations) 3 ms, All Mail 2.5 ms, Home's buckets 160–230
+ms, the counts 0.05 ms.
 
 ### 8.8 Error semantics
 

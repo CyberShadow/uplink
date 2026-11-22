@@ -623,12 +623,16 @@ fn insert_entry(tx: &Transaction, account: &str, new: NewEntry) -> Result<EntryI
         Some(message) => MessageId(message),
         None => insert_variant(tx, account, &new.variant, new.size_bytes, &new.parsed)?,
     };
+    // Cached: its triggers (V0017's, V0086's) cost more to compile than
+    // to run.
     let id = tx
-        .query_row(
+        .prepare_cached(
             "INSERT INTO mail_entry
                (account_id, external_id, message, variant, thread_id, received_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              RETURNING id",
+        )?
+        .query_row(
             params![
                 account,
                 new.external_id,

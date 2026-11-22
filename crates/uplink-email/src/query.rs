@@ -129,13 +129,13 @@ impl From<uplink_storage::rusqlite::Error> for ListError {
 }
 
 /// Below this many candidates, a page is found by sorting them all; above,
-/// by walking entries newest first (by an index) until the page is full,
-/// which many candidates make quick. Candidates are the entries that meet
-/// the whole condition, found by the conjunct of an index met by fewest:
-/// two labels of many entries each may have few in common, which walking
-/// would look through the whole mailbox for. Either way a page costs
-/// about this many rows at most, or the fewest's, however large the
-/// mailbox.
+/// by walking conversations newest first (by their index, V0086) until
+/// the page is full, which many candidates make quick. Candidates are the
+/// entries that meet the whole condition, found by the conjunct of an
+/// index met by fewest. Labels of many entries each may have few in
+/// common, which the index finds the conversations of, not a walk of the
+/// whole mailbox. Either way a page costs about this many rows at most,
+/// or the conversations walked to fill it, however large the mailbox.
 const SORT_AT_MOST: i64 = 2000;
 
 /// A query as SQL is made of: a condition on an entry, with the parts
@@ -238,12 +238,16 @@ impl Condition {
             Condition::Sql(sql) => sql(x),
             Condition::Const(true) => "1".into(),
             Condition::Const(false) => "0".into(),
-            // Of the thread, by its index; or, of none, of the entry.
+            // Of the thread, by its index; or, of none, of the entry. By
+            // the thread's index, not the condition's (a word's messages,
+            // which the planner may think fewer): a thread's entries are
+            // few, and a conversation looked through for each of them
+            // would cost as much as all.
             Condition::Has(condition, scope) => {
                 let h = format!("{x}h");
                 format!(
                     "CASE WHEN {x}.thread_id IS NULL THEN {scope_x} AND ({matches_x})
-                     ELSE EXISTS (SELECT 1 FROM mail_entry {h}
+                     ELSE EXISTS (SELECT 1 FROM mail_entry {h} INDEXED BY mail_entry_by_thread
                                   WHERE {h}.account_id = {x}.account_id
                                     AND {h}.thread_id = {x}.thread_id
                                     AND {scope_h} AND ({matches_h}))
@@ -266,20 +270,6 @@ impl Condition {
                 all.iter().any(Condition::looks_through_threads)
             }
             _ => false,
-        }
-    }
-
-    /// Whether it is the same of every entry of a conversation: of the
-    /// conversation, as `has:(…)` and the account are.
-    fn of_conversation(&self) -> bool {
-        match self {
-            Condition::Has(..)
-            | Condition::Conversations(_)
-            | Condition::Account(_)
-            | Condition::Const(_) => true,
-            Condition::Not(c) => c.of_conversation(),
-            Condition::And(all) | Condition::Or(all) => all.iter().all(Condition::of_conversation),
-            Condition::Fts(_) | Condition::Label(_) | Condition::Sql(_) => false,
         }
     }
 }
@@ -652,9 +642,12 @@ pub fn count(
     if matches!(condition, Condition::Const(false)) {
         return Ok(0);
     }
-    let Newest {
+    let Some(Newest {
         from, condition, ..
-    } = newest(tx, &scope, condition)?;
+    }) = newest(tx, &scope, condition, None)?
+    else {
+        return Ok(0);
+    };
     let count: i64 = tx.query_row(
         &format!("SELECT count(*) FROM {from} WHERE {condition}"),
         [],
@@ -694,17 +687,13 @@ pub fn placed(
     if matches!(condition, Condition::Const(false)) {
         return Ok(vec![]);
     }
-    // Not walked newest first: the unseen are found by their ids.
-    let Newest {
-        from, condition, ..
-    } = newest(tx, &scope, condition)?;
     // Home holds every conversation of its buckets, so those it showed
     // are seen: the unseen are only those after (and the rest is not
     // walked, which may be most of the mailbox).
     let (after, unseen, seen) = match unseen {
-        None => (0, "1".to_owned(), Seen::new()),
+        None => (None, "1".to_owned(), Seen::new()),
         Some(seen) => (
-            seen.get("home").copied().unwrap_or(0),
+            Some(seen.get("home").copied().unwrap_or(0)),
             // News, after their account's All Mail and each of their
             // labels.
             "n.received_at >= (SELECT a.news_since FROM account a WHERE a.id = n.account_id)
@@ -715,6 +704,15 @@ pub fn placed(
             seen.clone(),
         ),
     };
+    // Of the unseen, not walked newest first: they are found by their
+    // ids.
+    let Some(Newest {
+        from, condition, ..
+    }) = newest(tx, &scope, condition, after)?
+    else {
+        return Ok(vec![]);
+    };
+    let after = after.unwrap_or(0);
     // The conversations once, by their newest entries; their entries by
     // their thread (by its index); and their labels, by their entries.
     // Joined in that order (`CROSS JOIN`): the planner, not knowing how
@@ -865,9 +863,12 @@ pub fn matching(
     if matches!(condition, Condition::Const(false)) {
         return Ok(vec![]);
     }
-    let Newest {
+    let Some(Newest {
         from, condition, ..
-    } = newest(tx, &scope, condition)?;
+    }) = newest(tx, &scope, condition, None)?
+    else {
+        return Ok(vec![]);
+    };
     let newest = tx
         .prepare(&format!(
             "SELECT e.id, e.account_id, e.thread_id FROM {from} WHERE {condition}"
@@ -941,15 +942,13 @@ fn page(
     after: Option<ListPosition>,
     limit: u32,
 ) -> Result<Vec<Conversation>> {
-    let Newest {
+    let Some(Newest {
         from,
         condition,
-        walk,
-    } = newest(tx, scope, condition)?;
-    // Of many, newest first by the index, as far as the page.
-    let from = match walk {
-        Some(index) => format!("{from} INDEXED BY {index}"),
-        None => from,
+        walked,
+    }) = newest(tx, scope, condition, None)?
+    else {
+        return Ok(vec![]);
     };
     // Positions compare as (received_at, entry); the first page starts
     // after the greatest possible one.
@@ -957,18 +956,44 @@ fn page(
         received_at: i64::MAX,
         entry: EntryId(i64::MAX),
     });
-    let mut latest = tx.prepare(&format!(
-        "SELECT {ENTRY_COLUMNS}
-         FROM {from}
-         JOIN message m ON m.id = e.message
-         WHERE {condition}
-           AND (e.received_at, e.id) < (?1, ?2)
-         ORDER BY e.received_at DESC, e.id DESC
-         LIMIT ?3"
-    ))?;
-    let latest = latest
-        .query_map(params![after.received_at, after.entry.0, limit], entry_row)?
-        .collect::<Result<Vec<_>, _>>()?;
+    let (received_at, entry) = (after.received_at, after.entry.0);
+    let select = |order: &str| {
+        format!(
+            "SELECT {ENTRY_COLUMNS}
+             FROM {from}
+             JOIN message m ON m.id = e.message
+             WHERE ({condition}) AND (e.received_at, e.id) < (?1, ?2)
+             {order}"
+        )
+    };
+    let latest = if walked {
+        // By the index's key, of the second, as far as the second of the
+        // page's last ends: its entries are those of the page's seconds
+        // whatever their milliseconds, and sorted so, the page.
+        let mut stmt = tx.prepare(&select("AND f.k < ?3 ORDER BY f.k DESC"))?;
+        let second_after = (received_at / 1000).saturating_add(1);
+        let mut rows = stmt.query(params![
+            received_at,
+            entry,
+            second_after.saturating_mul(KEYED_ENTRIES)
+        ])?;
+        let mut latest: Vec<Entry> = vec![];
+        while let Some(row) = rows.next()? {
+            let next = entry_row(row)?;
+            let full = latest.len() >= limit as usize;
+            if full && latest.last().unwrap().received_at / 1000 != next.received_at / 1000 {
+                break;
+            }
+            latest.push(next);
+        }
+        latest.sort_by_key(|e| std::cmp::Reverse((e.received_at, e.id.0)));
+        latest.truncate(limit as usize);
+        latest
+    } else {
+        tx.prepare(&select("ORDER BY e.received_at DESC, e.id DESC LIMIT ?3"))?
+            .query_map(params![received_at, entry, limit], entry_row)?
+            .collect::<Result<Vec<_>, _>>()?
+    };
     let latest = with_labels(tx, latest)?;
     conversations_of(tx, scope, latest)
 }
@@ -979,14 +1004,24 @@ fn page(
 struct Newest {
     from: String,
     condition: String,
-    /// Of too many to sort, the index of `e` that walks them newest
-    /// first, for a page of them.
-    walk: Option<&'static str>,
+    /// Whether of a conversation index's walk (V0086), `f`: of too many
+    /// to sort, newest first by its key, `f.k`, by the second.
+    walked: bool,
 }
 
+/// How the conversation index (V0086) keys a row: of its newest entry,
+/// the second, then the entry, in the bits above and below this.
+const KEYED_ENTRIES: i64 = 1 << 30;
+
 /// The `Newest` of the conversations with an entry in scope that meets
-/// `condition`.
-fn newest(tx: &Transaction, scope: &ListScope, condition: Condition) -> Result<Newest> {
+/// `condition`, of those newest after entry `after` only, if given;
+/// `None` if there are none.
+fn newest(
+    tx: &Transaction,
+    scope: &ListScope,
+    condition: Condition,
+    after: Option<i64>,
+) -> Result<Option<Newest>> {
     let scope_sql = |x: &str| in_scope(scope, x);
     let mut conjuncts = match condition {
         Condition::And(all) => all,
@@ -1053,33 +1088,42 @@ fn newest(tx: &Transaction, scope: &ListScope, condition: Condition) -> Result<N
             fewest = Some((count, at, from.to_owned(), condition));
         }
     }
-    // Of the fewest, those that meet the other conjuncts too, up to one
-    // too many: once, to sort them, not walked again.
-    let candidates = |at: usize, from: &str, condition: &str| -> Result<Vec<i64>> {
-        // Not those of the conversation, which cost a look through its
-        // thread each: of more, there are too many, and they are walked.
-        let rest: Vec<String> = conjuncts
-            .iter()
-            .enumerate()
-            .filter(|(i, c)| *i != at && !c.looks_through_threads())
-            .map(|(_, c)| format!("({})", c.sql("c")))
-            .chain(std::iter::once("1".to_owned()))
-            .collect();
-        Ok(tx
-            .prepare(&format!(
-                "SELECT c.id FROM {from} WHERE {condition} AND {rest} AND {scope}
-                 LIMIT {limit}",
-                rest = rest.join(" AND "),
-                scope = scope_sql("c"),
-                limit = SORT_AT_MOST + 1,
-            ))?
-            .query_map([], |r| r.get(0))?
-            .collect::<Result<_, _>>()?)
-    };
+    // What the conversation index finds them by: of labels, the
+    // conversations with them all, so that the fewest's candidates are
+    // not looked through for the few they have in common.
+    let tokens = conjuncts
+        .iter()
+        .filter_map(Condition::tokens)
+        .reduce(Tokens::and);
+    let labelled = tokens.as_ref().is_some_and(|t| t.labelled);
     let sorted = match fewest {
         Some((count, at, from, condition)) if count <= SORT_AT_MOST => Some((at, from, condition)),
-        Some((_, at, from, condition)) if conjuncts.len() > 1 => {
-            let found = candidates(at, &from, &condition)?;
+        // Of the fewest, those that meet the other conjuncts too, up to
+        // one too many: once, to sort them, not walked again.
+        Some((_, at, from, condition)) if conjuncts.len() > 1 && !labelled => {
+            // Not those of the conversation, which cost a look through
+            // its thread each: of more, there are too many, and they are
+            // walked.
+            let rest: Vec<String> = conjuncts
+                .iter()
+                .enumerate()
+                .filter(|(i, c)| *i != at && !c.looks_through_threads())
+                .map(|(_, c)| format!("({})", c.sql("c")))
+                .chain(std::iter::once("1".to_owned()))
+                .collect();
+            let found: Vec<i64> = tx
+                .prepare(&format!(
+                    "SELECT c.id FROM {from} WHERE {condition} AND {rest} AND {scope}
+                     LIMIT {limit}",
+                    rest = rest.join(" AND "),
+                    scope = scope_sql("c"),
+                    limit = SORT_AT_MOST + 1,
+                ))?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            if found.is_empty() {
+                return Ok(None);
+            }
             (found.len() as i64 <= SORT_AT_MOST).then(|| {
                 let found: Vec<String> = found.iter().map(i64::to_string).collect();
                 (
@@ -1091,7 +1135,7 @@ fn newest(tx: &Transaction, scope: &ListScope, condition: Condition) -> Result<N
         }
         _ => None,
     };
-    Ok(match sorted {
+    Ok(Some(match sorted {
         // The conversations of the candidates, by their newest entries.
         Some((at, from, condition)) => {
             conjuncts.remove(at);
@@ -1112,54 +1156,222 @@ fn newest(tx: &Transaction, scope: &ListScope, condition: Condition) -> Result<N
                     scope_c = scope_sql("c"),
                 ),
                 condition: "1".to_owned(),
-                walk: None,
+                walked: false,
             }
         }
-        // Entries that are their conversation's newest, and whose
-        // conversation has an entry that meets the condition, walked
-        // newest first, for a page, by an index: an account's, if the
-        // condition is of one, since its conversations are.
-        _ => {
-            let (index, walked) = match conjuncts.iter().find_map(|c| match c {
-                Condition::Account(account) => Some(account),
-                _ => None,
-            }) {
-                Some(account) => (
-                    "mail_entry_by_account_received",
-                    format!("e.account_id = {}", literal(account)),
-                ),
-                None => ("mail_entry_by_received", "1".to_owned()),
-            };
-            // What is of the conversation is asked of its newest entry
-            // alone, not of each of its entries.
-            let (of_conversation, of_entries): (Vec<_>, Vec<_>) =
-                conjuncts.into_iter().partition(Condition::of_conversation);
-            let condition = Condition::And(of_entries);
-            let of_conversation = Condition::And(of_conversation).sql("e");
+        // Of those after an entry, the entries after it (by their ids)
+        // that are their conversation's newest, and whose conversation
+        // has an entry that meets the condition.
+        None if let Some(after) = after => {
+            let has = Condition::Has(Box::new(Condition::And(conjuncts)), scope.clone());
             Newest {
                 from: "mail_entry e".to_owned(),
                 condition: format!(
-                    "{walked} AND {scope_e}
+                    "e.id > {after} AND {scope_e}
                      AND (e.thread_id IS NULL
                           OR NOT EXISTS (SELECT 1 FROM mail_entry n
                                          WHERE n.account_id = e.account_id
                                            AND n.thread_id = e.thread_id
                                            AND (n.received_at, n.id) > (e.received_at, e.id)
                                            AND {scope_n}))
-                     AND ({matches_e}
-                          OR (e.thread_id IS NOT NULL
-                              AND EXISTS (SELECT 1 FROM mail_entry x
-                                          WHERE x.account_id = e.account_id
-                                            AND x.thread_id = e.thread_id AND x.id <> e.id
-                                            AND {matches_x} AND {scope_x})))
-                     AND {of_conversation}",
+                     AND ({has})",
                     scope_e = scope_sql("e"),
                     scope_n = scope_sql("n"),
-                    scope_x = scope_sql("x"),
-                    matches_e = condition.sql("e"),
-                    matches_x = condition.sql("x"),
+                    has = has.sql("e"),
                 ),
-                walk: Some(index),
+                walked: false,
+            }
+        }
+        // The conversations of the scope's index that may meet it (by its
+        // tokens), newest first, each by its newest entry in scope, `e`:
+        // those of which an entry meets it.
+        None => {
+            let (arms, newest_of_them) = index_arms(tx, scope, tokens.map(|t| t.fts))?;
+            let arms: Vec<String> = arms
+                .into_iter()
+                .enumerate()
+                .map(|(arm, (index, fts))| {
+                    format!(
+                        "SELECT rowid AS k, {arm} AS arm FROM {index}({})",
+                        literal(&fts)
+                    )
+                })
+                .collect();
+            // The row's entry, `k`, is its conversation's newest by the
+            // second, then the entry; `e`, by the millisecond (of the same
+            // second), as lists have them.
+            Newest {
+                from: format!(
+                    "({arms}) f
+                     CROSS JOIN mail_entry k ON k.id = f.k % {KEYED_ENTRIES}
+                     CROSS JOIN mail_entry e ON e.id = CASE
+                       WHEN k.thread_id IS NULL THEN k.id
+                       ELSE (SELECT n.id FROM mail_entry n
+                             WHERE n.account_id = k.account_id AND n.thread_id = k.thread_id
+                               AND {scope_n}
+                             ORDER BY n.received_at DESC, n.id DESC LIMIT 1)
+                     END",
+                    arms = arms.join(" UNION ALL "),
+                    scope_n = scope_sql("n"),
+                ),
+                condition: format!(
+                    "({}) AND {newest_of_them}",
+                    Condition::Has(Box::new(Condition::And(conjuncts)), scope.clone()).sql("e"),
+                ),
+                walked: true,
+            }
+        }
+    }))
+}
+
+/// Of the conversation index (V0086), an FTS5 expression the row of the
+/// conversation of an entry that meets a condition meets; and whether it
+/// is of labels, which few conversations may have all of.
+struct Tokens {
+    fts: String,
+    labelled: bool,
+}
+
+impl Tokens {
+    fn and(self, other: Tokens) -> Tokens {
+        Tokens {
+            fts: format!("{} AND {}", self.fts, other.fts),
+            labelled: self.labelled || other.labelled,
+        }
+    }
+}
+
+impl Condition {
+    /// Its `Tokens`, if it has any: of its labels and its account, as far
+    /// as `And` and `Or` hold them; not of what it lacks, since an
+    /// entry may lack a label another of its conversation has.
+    fn tokens(&self) -> Option<Tokens> {
+        match self {
+            Condition::Label(labels) => Some(Tokens {
+                fts: format!(
+                    "({})",
+                    labels
+                        .iter()
+                        .map(|l| format!("l{}", l.0))
+                        .collect::<Vec<_>>()
+                        .join(" OR ")
+                ),
+                labelled: true,
+            }),
+            Condition::Account(account) => Some(Tokens {
+                fts: account_token(account),
+                labelled: false,
+            }),
+            Condition::And(all) => all.iter().filter_map(Condition::tokens).reduce(Tokens::and),
+            Condition::Or(any) => {
+                let any: Vec<Tokens> = any.iter().map(Condition::tokens).collect::<Option<_>>()?;
+                Some(Tokens {
+                    labelled: any.iter().all(|t| t.labelled),
+                    fts: format!(
+                        "({})",
+                        any.iter()
+                            .map(|t| format!("({})", t.fts))
+                            .collect::<Vec<_>>()
+                            .join(" OR ")
+                    ),
+                })
+            }
+            Condition::Not(_)
+            | Condition::Fts(_)
+            | Condition::Conversations(_)
+            | Condition::Sql(_)
+            | Condition::Const(_)
+            | Condition::Has(..) => None,
+        }
+    }
+}
+
+/// An account's token in the conversation index.
+fn account_token(account: &str) -> String {
+    let hex: String = account.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("a{hex}")
+}
+
+/// The scope's conversation indexes, each with the FTS5 expression its
+/// rows are found by, `tokens` too where they say which; and SQL, that
+/// `f.k` of index `f.arm` (its place among them), the row of `e`'s
+/// conversation, is its newest of them. Each index has a row of a
+/// conversation at most: of a list of Trash and Spam both, its newest of
+/// the two (Trash's, of an entry in both).
+fn index_arms(
+    tx: &Transaction,
+    scope: &ListScope,
+    tokens: Option<String>,
+) -> Result<(Vec<(&'static str, String)>, String)> {
+    let with = |of: Option<String>, tokens: Option<String>| match (of, tokens) {
+        (None, None) => "all".to_owned(),
+        (Some(fts), None) | (None, Some(fts)) => fts,
+        (Some(of), Some(tokens)) => format!("{of} AND {tokens}"),
+    };
+    Ok(match scope {
+        ListScope::Except { labels } if labels.is_empty() => (
+            vec![("mail_conversation_anywhere", with(None, tokens))],
+            "1".to_owned(),
+        ),
+        // As `compile` has it: every Trash and Spam.
+        ListScope::Except { .. } => (
+            vec![("mail_conversation_kept", with(None, tokens))],
+            "1".to_owned(),
+        ),
+        ListScope::Within { labels } => {
+            let kinds: Vec<(LabelId, String)> = tx
+                .prepare(&format!(
+                    "SELECT id, external_id FROM label WHERE id IN ({}) ORDER BY id",
+                    ids(labels)
+                ))?
+                .query_map([], |r| Ok((LabelId(r.get(0)?), r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            let of = |kind: &str| -> Option<String> {
+                let of: Vec<String> = kinds
+                    .iter()
+                    .filter(|(_, k)| k == kind)
+                    .map(|(l, _)| format!("l{}", l.0))
+                    .collect();
+                (!of.is_empty()).then(|| format!("({})", of.join(" OR ")))
+            };
+            anyhow::ensure!(
+                kinds.iter().all(|(_, k)| k == "TRASH" || k == "SPAM"),
+                "a list is within Trash and Spam only: {kinds:?}"
+            );
+            match (of("TRASH"), of("SPAM")) {
+                (Some(trash), None) => (
+                    vec![("mail_conversation_trash", with(Some(trash), tokens))],
+                    "1".to_owned(),
+                ),
+                (None, Some(spam)) => (
+                    vec![("mail_conversation_spam", with(Some(spam), tokens))],
+                    "1".to_owned(),
+                ),
+                // Each row as far as its index; then of its conversation's
+                // two, the newest, whose entries the condition is asked of
+                // (not by the tokens, which the other's may have).
+                (Some(trash), Some(spam)) => {
+                    let rows = format!(
+                        "SELECT r.key FROM mail_conversation_row r
+                         JOIN label l ON l.account_id = r.account_id AND l.external_id = r.kind
+                         WHERE r.account_id = e.account_id
+                           AND r.conversation = coalesce(e.thread_id, '#' || e.id)
+                           AND l.id IN ({})",
+                        ids(labels)
+                    );
+                    (
+                        vec![
+                            ("mail_conversation_trash", trash),
+                            ("mail_conversation_spam", spam),
+                        ],
+                        format!(
+                            "f.k = (SELECT max(key) FROM ({rows}))
+                             AND (f.arm = 0 OR NOT EXISTS ({rows} AND r.kind = 'TRASH'
+                                                           AND r.key = f.k))"
+                        ),
+                    )
+                }
+                (None, None) => unreachable!("a list within labels is within some"),
             }
         }
     })

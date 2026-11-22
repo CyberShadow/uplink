@@ -172,6 +172,7 @@ fn configure(conn: &Connection, cache_kib: i64) -> Result<()> {
 mod tests {
     use super::*;
     use rusqlite::params;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn pragma<T: rusqlite::types::FromSql>(conn: &Connection, name: &str) -> T {
         conn.pragma_query_value(None, name, |row| row.get(0))
@@ -273,6 +274,132 @@ mod tests {
         .unwrap()
     }
 
+    /// Each index's rows (V0086), by rowid, and their tokens.
+    type Indexed = BTreeMap<(&'static str, i64), BTreeSet<String>>;
+
+    /// Each index (V0086), by the kind of its rows.
+    const CONVERSATION_INDEXES: [(&str, &str); 4] = [
+        ("kept", "mail_conversation_kept"),
+        ("anywhere", "mail_conversation_anywhere"),
+        ("TRASH", "mail_conversation_trash"),
+        ("SPAM", "mail_conversation_spam"),
+    ];
+
+    /// The conversation indexes' rows, as SPEC §8.7 defines them, made
+    /// from scratch.
+    fn conversations_indexed(conn: &Connection) -> Indexed {
+        let mut entries = conn
+            .prepare("SELECT id, account_id, thread_id, received_at FROM mail_entry")
+            .unwrap();
+        let entries: Vec<(i64, String, Option<String>, i64)> = entries
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let mut labels = conn
+            .prepare(
+                "SELECT el.label, l.external_id FROM entry_label el
+                 JOIN label l ON l.id = el.label WHERE el.entry = ?1 AND el.desired",
+            )
+            .unwrap();
+        // By index, account and conversation: its newest key and its
+        // tokens.
+        let mut rows: BTreeMap<(&str, String, String), (i64, BTreeSet<String>)> = BTreeMap::new();
+        for (id, account, thread, received_at) in entries {
+            let labels: Vec<(i64, String)> = labels
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let conversation = thread.unwrap_or_else(|| format!("#{id}"));
+            let key = received_at / 1000 * (1 << 30) + id;
+            let mut kinds = vec!["anywhere"];
+            let bins: Vec<&str> = labels
+                .iter()
+                .map(|(_, external)| external.as_str())
+                .filter(|external| ["TRASH", "SPAM"].contains(external))
+                .collect();
+            if bins.is_empty() {
+                kinds.push("kept");
+            }
+            kinds.extend(bins);
+            for kind in kinds {
+                let index = CONVERSATION_INDEXES
+                    .iter()
+                    .find(|(k, _)| *k == kind)
+                    .unwrap()
+                    .1;
+                let row = rows
+                    .entry((index, account.clone(), conversation.clone()))
+                    .or_insert_with(|| {
+                        let tokens = ["all".to_owned(), format!("a{}", hex(&account))];
+                        (i64::MIN, tokens.into())
+                    });
+                row.0 = row.0.max(key);
+                row.1.extend(labels.iter().map(|(l, _)| format!("l{l}")));
+            }
+        }
+        rows.into_iter()
+            .map(|((index, ..), (key, tokens))| ((index, key), tokens))
+            .collect()
+    }
+
+    fn hex(s: &str) -> String {
+        s.bytes().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The conversation indexes' rows as the schema keeps them: each
+    /// index's rows, and of each token any row may have, the rows it has.
+    fn conversations_kept_indexed(conn: &Connection) -> Indexed {
+        let mut tokens: Vec<String> = conn
+            .prepare("SELECT 'a' || lower(hex(id)) FROM account UNION SELECT 'l' || id FROM label")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        tokens.push("all".to_owned());
+        let mut indexed = Indexed::new();
+        for (kind, index) in CONVERSATION_INDEXES {
+            let rows: Vec<(i64, String)> = conn
+                .prepare("SELECT key, tokens FROM mail_conversation_row WHERE kind = ?1")
+                .unwrap()
+                .query_map([kind], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let mut stored = Indexed::new();
+            for (key, tokens) in rows {
+                assert!(
+                    tokens.starts_with(' ') && tokens.ends_with(' '),
+                    "{tokens:?}"
+                );
+                let tokens = tokens.split_whitespace().map(str::to_lowercase).collect();
+                stored.insert((index, key), tokens);
+                indexed.insert((index, key), BTreeSet::new());
+            }
+            for token in &tokens {
+                let rows: Vec<i64> = conn
+                    .prepare(&format!("SELECT rowid FROM {index}(?1)"))
+                    .unwrap()
+                    .query_map([format!("\"{token}\"")], |r| r.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                for key in rows {
+                    indexed
+                        .get_mut(&(index, key))
+                        .unwrap_or_else(|| panic!("{index} has a row {key} it does not keep"))
+                        .insert(token.clone());
+                }
+            }
+            for (at, tokens) in stored {
+                assert_eq!(indexed[&at], tokens, "{at:?}: indexed as stored");
+            }
+        }
+        indexed
+    }
+
     fn kept(conn: &Connection) -> Vec<(i64, i64, i64)> {
         conn.prepare("SELECT id, conversations, unread_conversations FROM label ORDER BY id")
             .unwrap()
@@ -282,9 +409,10 @@ mod tests {
             .unwrap()
     }
 
-    /// The label counts the schema keeps (V0017) stay those counted from
-    /// scratch, through every kind of change, in a long pseudo-random run;
-    /// and the migration's own count of existing mail agrees.
+    /// The label counts the schema keeps (V0017), and its conversation
+    /// indexes (V0086), stay those made from scratch, through every kind of
+    /// change, in a long pseudo-random run; and the migrations' own of
+    /// existing mail agree.
     #[test]
     fn label_counts_are_kept() {
         let dir = tempfile::tempdir().unwrap();
@@ -358,7 +486,7 @@ mod tests {
                         "INSERT INTO mail_entry (account_id, external_id, message, variant,
                                                  thread_id, received_at)
                          VALUES (?1, ?2, 1, 'v', ?3, ?4)",
-                        params![account, external.to_string(), thread, step],
+                        params![account, external.to_string(), thread, next(10_000_000)],
                     )
                     .unwrap();
                 }
@@ -386,10 +514,17 @@ mod tests {
                     conn.execute("DELETE FROM mail_entry WHERE id = ?1", [entry])
                         .unwrap();
                 }
-                (92..97, Some(entry)) => {
+                (92..95, Some(entry)) => {
                     conn.execute(
                         "UPDATE mail_entry SET thread_id = ?2 WHERE id = ?1",
                         params![entry, thread],
+                    )
+                    .unwrap();
+                }
+                (95..97, Some(entry)) => {
+                    conn.execute(
+                        "UPDATE mail_entry SET received_at = ?2 WHERE id = ?1",
+                        params![entry, next(10_000_000)],
                     )
                     .unwrap();
                 }
@@ -408,6 +543,11 @@ mod tests {
                 }
             }
             assert_eq!(kept(&conn), counted(&conn), "after step {step}");
+            assert_eq!(
+                conversations_kept_indexed(&conn),
+                conversations_indexed(&conn),
+                "after step {step}"
+            );
         }
         let total: i64 = kept(&conn).iter().map(|(_, total, _)| total).sum();
         assert!(total > 20, "the run ends with mail: {total}");
@@ -422,6 +562,18 @@ mod tests {
         .unwrap();
         conn.execute_batch(populate).unwrap();
         assert_eq!(kept(&conn), counted(&conn));
+
+        // And the conversation indexes' (V0086) the same.
+        let migration = include_str!("../migrations/V0086__mail_conversation_index.sql");
+        let populate = &migration[migration.find("-- The mailboxes as they are").unwrap()..];
+        conn.execute_batch("DELETE FROM mail_conversation_row")
+            .unwrap();
+        assert!(conversations_kept_indexed(&conn).is_empty());
+        conn.execute_batch(populate).unwrap();
+        assert_eq!(
+            conversations_kept_indexed(&conn),
+            conversations_indexed(&conn)
+        );
     }
 
     /// A database migrated as far as `version`, as an older uplink left it.
