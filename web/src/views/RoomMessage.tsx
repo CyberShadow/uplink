@@ -13,14 +13,22 @@ import { CONTROLS, SidePanel } from './SidePanel'
 
 export function MessageDetails(props: {
   room: Room
-  event: RoomEvent
+  event: RoomEvent | null | undefined
   readers: readonly MemberReceipt[]
   close: () => void
 }) {
-  const { room, event } = props
-  const kind = event.msgtype === null ? event.kind : `${event.kind} (${event.msgtype})`
+  const { room, event, readers } = props
   return (
     <SidePanel class={panel.panel} label="Message details" title="Message" stops={CONTROLS} back={null} close={props.close}>
+      {event ? <Facts room={room} event={event} readers={readers} /> : <p>{event === null ? 'Message not found.' : 'Loading…'}</p>}
+    </SidePanel>
+  )
+}
+
+function Facts({ room, event, readers }: { room: Room; event: RoomEvent; readers: readonly MemberReceipt[] }) {
+  const kind = event.msgtype === null ? event.kind : `${event.kind} (${event.msgtype})`
+  return (
+    <>
       <dl class={styles.facts}>
         <dt>From</dt>
         <dd>
@@ -35,10 +43,10 @@ export function MessageDetails(props: {
         <dt>Encryption</dt>
         <dd>{{ none: 'None', decrypted: 'Decrypted', undecryptable: 'Unable to decrypt' }[event.encryption]}</dd>
       </dl>
-      {props.readers.length > 0 && (
+      {readers.length > 0 && (
         <section aria-label="Read up to here by">
           <h3>Read up to here by</h3>
-          <p>{props.readers.map((r) => displayName(r.member.user, r.member.name)).join(', ')}</p>
+          <p>{readers.map((r) => displayName(r.member.user, r.member.name)).join(', ')}</p>
         </section>
       )}
       {event.reactions.length > 0 && (
@@ -63,6 +71,6 @@ export function MessageDetails(props: {
         <h3>Source</h3>
         <pre class={styles.raw}>{pretty(event.raw)}</pre>
       </section>
-    </SidePanel>
+    </>
   )
 }

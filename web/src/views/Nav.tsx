@@ -2,6 +2,7 @@ import { signal } from '@preact/signals'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import type { ComponentChildren, RefObject } from 'preact'
 import { useLocation } from 'preact-iso'
+import { matchRoomRoute } from '../roomRoutes'
 import { date, dateTime, duration } from '../format'
 import { historyProgress } from '../matrix'
 import { keepFocus, returnFocus, useKeymap } from '../keymap'
@@ -214,6 +215,7 @@ export function foldsOver(
   matrixAccounts: readonly MatrixAccount[],
   rooms: readonly Room[],
 ): string[][] {
+  const roomShown = matchRoomRoute(path)?.params.room
   const places: string[][] = [...views(mailAccounts), ...BELOW]
     .filter((view) => shows(path, view.href))
     .map(() => [])
@@ -232,7 +234,7 @@ export function foldsOver(
     const section = matrixSection(account.id)
     if (shows(path, securityPath(account.id))) places.push([section])
     const walk = (node: RoomNode, folds: string[]) => {
-      if (linksTo(node.room) && shows(path, roomPath(node.room.id))) places.push(folds)
+      if (linksTo(node.room) && roomShown === String(node.room.id)) places.push(folds)
       for (const child of node.children) walk(child, [...folds, spaceFold(node.room)])
     }
     for (const node of roomTree(rooms.filter((room) => room.account === account.id))) walk(node, [section])
@@ -369,8 +371,8 @@ export function Nav(props: { open: boolean }) {
     tone: Tone = 'size',
     bold = false,
     mark: Mark = NONE,
+    current = shows(path, href),
   ) => {
-    const current = shows(path, href)
     return (
       <a
         href={href}
@@ -485,6 +487,7 @@ export function Nav(props: { open: boolean }) {
     }
     return { at, handlers }
   }
+  const roomShown = matchRoomRoute(path)?.params.room
   /** `spaces`: given at the top, its account's spaces there, among which
    * a space there moves. */
   const roomNode = (node: RoomNode, depth: number, spaces?: readonly Room[]) => {
@@ -504,6 +507,7 @@ export function Nav(props: { open: boolean }) {
             'size',
             room.unread > 0,
             marks.room(room),
+            roomShown === String(room.id),
           )}
           {drafted && (
             <a

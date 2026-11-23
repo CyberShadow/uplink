@@ -38,6 +38,15 @@ async function start(path = '/mail/work/INBOX') {
   return userEvent.setup()
 }
 
+// Back can land on another entry with the same URL.
+async function backInHistory(direction = -1) {
+  const popped = new Promise<void>((resolve) =>
+    window.addEventListener('popstate', () => resolve(), { once: true }),
+  )
+  history.go(direction)
+  await popped
+}
+
 /** Badges as the server pushes them: of `marks`, no others. */
 function badges(marks: Partial<Marks>): Badges {
   const none = { alert: 0, count: 0, dot: false }
@@ -61,6 +70,12 @@ const focusedSubject = () =>
   rows()
     .find((row) => row.getAttribute('aria-current') === 'true')
     ?.querySelector('[class*=subject]')!.textContent
+
+async function expectFocus(id: string) {
+  await waitFor(() => expect(document.activeElement?.id).toBe(id))
+  await new Promise(requestAnimationFrame)
+  expect(document.activeElement?.id).toBe(id)
+}
 
 describe('mail', () => {
   it('shows how far an account\'s first sync has got', async () => {
@@ -1418,7 +1433,7 @@ describe('matrix', () => {
       const old = server.receive(lounge.id, { body: 'Earlier' })
       const message = (event: RoomEvent): Unseen => ({ kind: 'message', room: lounge.id, name: 'Lounge', event })
       server.unseen('quiet', [message(old)])
-      await start('/todos')
+      const user = await start('/todos')
       await within(screen.getByRole('navigation')).findByRole('link', { name: 'Lounge' })
       await waitFor(() => expect(server.requests.some((r) => r.type === 'subscribe' && r.of === 'unseen')).toBe(true))
 
@@ -1479,13 +1494,20 @@ describe('matrix', () => {
       await waitFor(() => expect(document.activeElement).toBe(timeline.querySelector(`[data-event="${again.id}"]`)))
 
       // Of a thread: in its thread, its line focused.
+      const base = `/rooms/${lounge.id}`
+      await user.click(screen.getByRole('link', { name: /Lounge/ }))
+      await waitFor(() => expect(location.pathname).toBe(base))
       const inThread = server.receiveInThread(lounge.id, again, { body: 'In five' })
       server.unseen('quiet', [message(again), message(inThread)])
       await waitFor(() => expect(shown).toHaveLength(7))
       shown[6].onclick!()
-      await waitFor(() => expect(location.pathname).toBe(`/rooms/${lounge.id}/at/${inThread.id}`))
+      await waitFor(() => expect(location.pathname).toBe(`${base}/threads/${again.id}/at/${inThread.id}`))
       const thread = await screen.findByRole('list', { name: 'Thread messages' })
       await waitFor(() => expect(document.activeElement).toBe(thread.querySelector(`[data-event="${inThread.id}"]`)))
+
+      await backInHistory()
+      expect(location.pathname).toBe(base)
+      expect(screen.queryByRole('complementary', { name: 'Thread' })).toBeNull()
 
       // An invitation, of a room not yet listed, by its name and inviter.
       const party = server.addRoom('Party', false, 'invited')
@@ -2113,7 +2135,7 @@ describe('matrix', () => {
     await user.keyboard('{F6}')
     expect(document.activeElement).toBe(found[1])
     await user.keyboard('{Escape}')
-    expect(screen.queryByRole('complementary', { name: 'Search' })).toBeNull()
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Search' })).toBeNull())
     expect(document.activeElement).toBe(line(first))
   })
 
@@ -2191,7 +2213,7 @@ describe('matrix', () => {
     const root = server.receive(room.id, { body: 'Plans' })
     server.receiveInThread(room.id, root, { body: 'lunch then' })
     const user = await start(`/rooms/${room.id}`)
-    await user.click(await within(screen.getByRole('list', { name: 'Timeline' })).findByRole('button', { name: /1 reply/ }))
+    await user.click(await within(screen.getByRole('list', { name: 'Timeline' })).findByRole('link', { name: /1 reply/ }))
     const thread = screen.getByRole('list', { name: 'Thread messages' })
     // Caught up on, the thread too, Esc has no catching up to finish.
     scrolledTo((await within(thread).findByText('lunch then')).closest('li')!)
@@ -2219,7 +2241,7 @@ describe('matrix', () => {
     const root = server.receive(room.id, { body: 'Plans' })
     server.receiveInThread(room.id, root, { body: 'lunch then' })
     const user = await start(`/rooms/${room.id}`)
-    await user.click(await within(screen.getByRole('list', { name: 'Timeline' })).findByRole('button', { name: /1 reply/ }))
+    await user.click(await within(screen.getByRole('list', { name: 'Timeline' })).findByRole('link', { name: /1 reply/ }))
     const reply = await screen.findByRole('textbox', { name: 'Reply in thread' })
     expect(document.activeElement).toBe(reply)
     await user.click(screen.getByRole('button', { name: 'Close thread' }))
@@ -2467,7 +2489,7 @@ describe('room composer', () => {
 
     // The room's own box is empty; its root says the thread has one.
     expect((screen.getByRole('textbox', { name: 'Message Lounge' }) as HTMLTextAreaElement).value).toBe('')
-    within(line('Look at this')).getByRole('button', { name: 'Draft' })
+    within(line('Look at this')).getByRole('link', { name: 'Draft' })
     const drafted = within(nav()).getByRole('link', { name: 'Draft in Lounge' })
     expect(drafted.getAttribute('href')).toBe(`/rooms/${lounge.id}/threads/${root.id}`)
 
@@ -2489,7 +2511,7 @@ describe('room composer', () => {
     // Emptied, it is marked no more.
     await user.clear(screen.getByRole('textbox', { name: 'Reply in thread' }))
     await waitFor(() => expect(server.roomDraft(at).text).toBe(''))
-    expect(within(line('Look at this')).queryByRole('button', { name: 'Draft' })).toBeNull()
+    expect(within(line('Look at this')).queryByRole('link', { name: 'Draft' })).toBeNull()
     expect(within(nav()).queryByRole('link', { name: 'Draft in Lounge' })).toBeNull()
   })
 
@@ -2536,6 +2558,47 @@ describe('room composer', () => {
 })
 
 describe('room timeline', () => {
+  it.each([false, true])('refocuses the thread box when reopened (empty segments: %s)', async (alias) => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const root = server.receive(room.id, { body: 'Root message' })
+    server.receiveInThread(room.id, root, { body: 'Reply message' })
+    const canonical = `/rooms/${room.id}/threads/${root.id}`
+    const path = alias ? `/rooms/${room.id}//threads//${root.id}` : canonical
+    const user = await start(path)
+    await expectFocus('thread-box')
+    const line = document.getElementById(`event-${root.id}`)!
+    line.focus()
+    expect(document.activeElement).toBe(line)
+    await user.click(within(line).getByRole('link', { name: /1 reply/ }))
+    expect(location.pathname).toBe(path)
+    await expectFocus('thread-box')
+  })
+
+  it('restores an archived history line after a timeline reset while away', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const archived = server.receive(room.id, { body: 'Archived message' })
+    for (let i = 0; i < TIMELINE_PAGE + 5; i++) {
+      server.receive(room.id, { body: `Newer message ${i}` })
+    }
+    const url = `/rooms/${room.id}/at/${archived.id}`
+    const user = await start(url)
+    await expectFocus(`event-${archived.id}`)
+    await user.click(within(screen.getByRole('navigation')).getByRole('link', { name: 'Drafts' }))
+    await waitFor(() => expect(location.pathname).toBe('/drafts'))
+
+    client.reset()
+    const events = client.matrix.timeline(room.id).events
+    await waitFor(() => expect(events.value?.[0].id).toBeGreaterThan(archived.id))
+
+    await backInHistory()
+    expect(location.pathname).toBe(url)
+    await waitFor(() => {
+      expect(document.activeElement?.id, 'archived message focus after Back').toBe(`event-${archived.id}`)
+    })
+  })
+
   const day = (iso: string) => new Date(iso).getTime()
   const timeline = () => screen.getByRole('list', { name: 'Timeline' })
 
@@ -3003,7 +3066,7 @@ describe('room timeline', () => {
     const old = server.receive(room.id, { body: 'Lunch at noon?' })
     for (let i = 0; i < TIMELINE_PAGE; i++) server.receive(room.id, { body: `filler ${i}` })
     const root = server.receive(room.id, { body: 'Plans' })
-    server.receiveInThread(room.id, root, { body: 'lunch then' })
+    const match = server.receiveInThread(room.id, root, { body: 'lunch then' })
     const user = await start(`/rooms/${room.id}`)
     await within(timeline()).findByText('Plans')
     expect(within(timeline()).queryByText('Lunch at noon?')).toBeNull()
@@ -3015,6 +3078,7 @@ describe('room timeline', () => {
     await user.keyboard('LUNCH{Enter}')
     expect(location.pathname).toBe(`/rooms/${room.id}/search/LUNCH`)
     const search = screen.getByRole('complementary', { name: 'Search' })
+    search.style.position = 'static'
     const results = await within(search).findByRole('list', { name: 'Results' })
     const found = within(results).getAllByRole('button')
     expect(found.map((b) => b.textContent)).toEqual([
@@ -3030,13 +3094,16 @@ describe('room timeline', () => {
     expect(line('Lunch at noon?').id).toBe(`event-${old.id}`)
     await waitFor(() => expect(document.activeElement).toBe(line('Lunch at noon?')))
     expect(line('Lunch at noon?').className).toMatch(/highlight/)
+    expect(location.pathname).toBe(`/rooms/${room.id}/search/LUNCH/at/${old.id}`)
+    expect(screen.getByRole('complementary', { name: 'Search' })).toBe(search)
     // One of a thread: its thread opens, at it, as highlighted.
     await user.click(found[0])
-    const thread = screen.getByRole('complementary', { name: 'Thread' })
+    const thread = await screen.findByRole('complementary', { name: 'Thread' })
     const reply = (await within(thread).findByText('lunch then')).closest('li')!
     await waitFor(() => expect(document.activeElement).toBe(reply))
     expect(reply.className).toMatch(/highlight/)
-    expect(location.pathname).toBe(`/rooms/${room.id}`)
+    const threadPath = `/rooms/${room.id}/threads/${root.id}/at/${match.id}`
+    expect(location.pathname).toBe(threadPath)
     expect(screen.getByRole<HTMLInputElement>('searchbox').value).toBe('')
 
     // Searching again shows over the thread; closing it shows the thread.
@@ -3044,8 +3111,375 @@ describe('room timeline', () => {
     await within(screen.getByRole('complementary', { name: 'Search' })).findByRole('list', { name: 'Results' })
     expect(screen.queryByRole('complementary', { name: 'Thread' })).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Close search' }))
+    await screen.findByRole('complementary', { name: 'Thread' })
+    expect(location.pathname).toBe(threadPath)
+    expect(screen.queryByRole('complementary', { name: 'Search' })).toBeNull()
+
+    await backInHistory()
     expect(location.pathname).toBe(`/rooms/${room.id}`)
-    screen.getByRole('complementary', { name: 'Thread' })
+    expect(screen.queryByRole('complementary', { name: 'Search' })).toBeNull()
+    expect(screen.queryByRole('complementary', { name: 'Thread' })).toBeNull()
+  })
+
+  it.each(['room', 'info'])('opens a timeline result from search covering the %s', async (under) => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const old = server.receive(room.id, { body: 'Lunch at noon?' })
+    for (let i = 0; i < TIMELINE_PAGE; i++) server.receive(room.id, { body: `filler ${i}` })
+    const base = `/rooms/${room.id}`
+    const user = await start(base)
+    if (under === 'info') await user.click(screen.getByRole('link', { name: /members?$/ }))
+
+    await user.type(screen.getByRole('searchbox', { name: 'Search Lounge' }), 'Lunch{Enter}')
+    const search = screen.getByRole('complementary', { name: 'Search' })
+    // jsdom does not apply the CSS module's phone media query.
+    search.style.position = 'absolute'
+    await user.click(await within(search).findByRole('button', { name: /Lunch at noon/ }))
+
+    await waitFor(() => expect(location.pathname).toBe(`${base}/at/${old.id}`))
+    const result = (await within(timeline()).findByText('Lunch at noon?')).closest('li')
+    await waitFor(() => expect(document.activeElement).toBe(result))
+    expect(screen.queryByRole('complementary', { name: 'Search' })).toBeNull()
+    expect(screen.queryByRole('complementary', { name: 'Room info' })).toBeNull()
+
+    await backInHistory()
+    expect(location.pathname).toBe(base)
+    expect(screen.queryByRole('complementary', { name: 'Search' })).toBeNull()
+    expect(screen.queryByRole('complementary', { name: 'Room info' })).toBeNull()
+  })
+
+  it.each(['double activation', 'Escape', 'room switch'])('completes one search result traversal despite %s', async (input) => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    server.addRoom('Elsewhere')
+    const root = server.receive(room.id, { body: 'Plans' })
+    const reply = server.receiveInThread(room.id, root, { body: 'Lunch on Saturday' })
+    const base = `/rooms/${room.id}`
+    history.replaceState(null, '', '/todos')
+    history.pushState(null, '', base)
+    const user = await start(base)
+    await user.click(screen.getByRole('link', { name: /members?$/ }))
+    await user.type(screen.getByRole('searchbox'), 'Lunch{Enter}')
+    const result = await screen.findByRole('button', { name: /Lunch on Saturday/ })
+    const elsewhere = screen.getByRole('link', { name: 'Elsewhere' })
+    const popped = vi.fn()
+    window.addEventListener('popstate', popped)
+    try {
+      fireEvent.click(result)
+      if (input === 'double activation') fireEvent.click(result)
+      else if (input === 'Escape') fireEvent.keyDown(result, { key: 'Escape' })
+      else fireEvent.click(elsewhere)
+
+      const thread = await screen.findByRole('list', { name: 'Thread messages' })
+      await waitFor(() => expect(document.activeElement).toBe(thread.querySelector(`[data-event="${reply.id}"]`)))
+      expect(location.pathname).toBe(`${base}/threads/${root.id}/at/${reply.id}`)
+      expect(popped).toHaveBeenCalledTimes(1)
+      await backInHistory()
+      expect(location.pathname).toBe(base)
+      await backInHistory()
+      expect(location.pathname).toBe('/todos')
+      expect(popped).toHaveBeenCalledTimes(3)
+    } finally {
+      window.removeEventListener('popstate', popped)
+    }
+  })
+
+  it.each(['thread', 'timeline'])('opens a %s result after the entry under search changed', async (destination) => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const root = server.receive(room.id, { body: 'Lunch plans' })
+    const reply = server.receiveInThread(room.id, root, { body: 'Lunch on Saturday' })
+    const base = `/rooms/${room.id}`
+    history.replaceState(null, '', '/todos')
+    history.pushState(null, '', `${base}/info`)
+    const user = await start(`${base}/info`)
+    await user.type(screen.getByRole('searchbox'), 'Lunch{Enter}')
+    await screen.findByRole('list', { name: 'Results' })
+    await backInHistory()
+    await user.click(screen.getByRole('button', { name: 'Close room info' }))
+    history.forward()
+    const search = await screen.findByRole('complementary', { name: 'Search' })
+    search.style.position = 'absolute'
+    const thread = destination === 'thread'
+    await user.click(await within(search).findByRole('button', { name: thread ? /Lunch on Saturday/ : /Lunch plans/ }))
+    await waitFor(() => expect(location.pathname).toBe(thread ? `${base}/threads/${root.id}/at/${reply.id}` : `${base}/at/${root.id}`))
+    await backInHistory()
+    expect(location.pathname).toBe(base)
+    await backInHistory()
+    expect(location.pathname).toBe('/todos')
+  })
+
+  it.each(['Escape', 'Close'])('restores focus after %s closes search over a loaded thread', async (action) => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const root = server.receive(room.id, { body: 'Lunch plans' })
+    const reply = server.receiveInThread(room.id, root, { body: 'Lunch on Saturday' })
+    const path = `/rooms/${room.id}/threads/${root.id}/at/${reply.id}`
+    const user = await start(path)
+    const thread = await screen.findByRole('list', { name: 'Thread messages' })
+    await waitFor(() => expect(document.activeElement).toBe(thread.querySelector(`[data-event="${reply.id}"]`)))
+    const timelineLine = line('Lunch plans')
+    timelineLine.focus()
+    await user.type(screen.getByRole('searchbox'), 'Lunch{Enter}')
+    const search = screen.getByRole('complementary', { name: 'Search' })
+    ;(await within(search).findByRole('button', { name: /Lunch on Saturday/ })).focus()
+    if (action === 'Escape') await user.keyboard('{Escape}')
+    else await user.click(within(search).getByRole('button', { name: 'Close search' }))
+    await waitFor(() => expect(location.pathname).toBe(path))
+    expect(document.activeElement).toBe(action === 'Escape' ? timelineLine : screen.getByRole('textbox', { name: 'Message Lounge' }))
+  })
+
+  it('restores the focus of a visited jump without revealing its original target again', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const x = server.receive(room.id, { body: 'First target' })
+    server.receive(room.id, { body: 'Another line' })
+    const path = `/rooms/${room.id}/at/${x.id}`
+    const user = await start(path)
+    const target = await within(timeline()).findByText('First target')
+    const original = target.closest('li')!
+    await waitFor(() => expect(document.activeElement).toBe(original))
+    const other = line('Another line')
+    other.focus()
+    const scrolled = vi.spyOn(original, 'scrollIntoView')
+    try {
+      await user.type(screen.getByRole('searchbox'), 'target{Enter}')
+      const result = await screen.findByRole('button', { name: /First target/ })
+      result.focus()
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(location.pathname).toBe(path))
+      expect(document.activeElement).toBe(other)
+      history.forward()
+      await screen.findByRole('complementary', { name: 'Search' })
+      await backInHistory()
+      expect(location.pathname).toBe(path)
+      expect(document.activeElement).toBe(other)
+      expect(scrolled).not.toHaveBeenCalled()
+    } finally {
+      scrolled.mockRestore()
+    }
+  })
+
+  it.each(['search', 'jump'])('cancels a delayed timeline reveal after leaving a %s result', async (origin) => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const far = server.receive(room.id, { body: 'Archived lunch' })
+    for (let i = 0; i < TIMELINE_PAGE; i++) server.receive(room.id, { body: `filler ${i}` })
+    const root = server.receive(room.id, { body: 'Plans' })
+    server.receiveInThread(room.id, root, { body: 'Lunch on Saturday' })
+    const request = server.request.bind(server)
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    let started = false
+    server.request = async (body) => {
+      if (body.type === 'list_timeline' && body.page.type === 'before') {
+        started = true
+        await pending
+      }
+      return request(body)
+    }
+    const base = `/rooms/${room.id}`
+    const user = await start(origin === 'jump' ? `${base}/at/${far.id}` : base)
+    if (origin === 'search') {
+      await user.type(screen.getByRole('searchbox'), 'Lunch{Enter}')
+      await user.click(await screen.findByRole('button', { name: /Archived lunch/ }))
+    }
+    await waitFor(() => expect(started).toBe(true))
+    if (origin === 'search') await user.click(screen.getByRole('button', { name: /Lunch on Saturday/ }))
+    else await user.click(screen.getByRole('link', { name: /members?$/ }))
+    const panel = await screen.findByRole('complementary', { name: origin === 'search' ? 'Thread' : 'Room info' })
+    const focus = origin === 'search' ? (await within(panel).findByText('Lunch on Saturday')).closest('li') : document.activeElement
+    if (origin === 'search') await waitFor(() => expect(document.activeElement).toBe(focus))
+    release()
+    await within(timeline()).findByText('Archived lunch')
+    await new Promise(requestAnimationFrame)
+    await new Promise(requestAnimationFrame)
+    expect(document.activeElement).toBe(focus)
+    expect(panel.isConnected).toBe(true)
+  })
+
+  it('keeps the last desktop result focused when search closes', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    server.receive(room.id, { body: 'First lunch' })
+    const second = server.receive(room.id, { body: 'Second lunch' })
+    const base = `/rooms/${room.id}`
+    const user = await start(base)
+    await within(timeline()).findByText('First lunch')
+    const first = line('First lunch')
+    first.focus()
+    const search = async () => {
+      await user.type(screen.getByRole('searchbox'), 'Lunch{Enter}')
+      return screen.findByRole('button', { name: /Second lunch/ })
+    }
+    const beforeChoice = await search()
+    beforeChoice.focus()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(location.pathname).toBe(base))
+    expect(document.activeElement).toBe(first)
+
+    const result = await search()
+    const panel = screen.getByRole('complementary', { name: 'Search' })
+    await user.click(result)
+    const secondLine = line('Second lunch')
+    await waitFor(() => expect(document.activeElement).toBe(secondLine))
+    expect(location.pathname).toBe(`${base}/search/Lunch/at/${second.id}`)
+    expect(screen.getByRole('complementary', { name: 'Search' })).toBe(panel)
+    const length = history.length
+    result.focus()
+    await user.click(result)
+    expect(document.activeElement).toBe(secondLine)
+    expect(history.length).toBe(length)
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(location.pathname).toBe(base))
+    expect(document.activeElement).toBe(secondLine)
+  })
+
+  it('rebuilds the selected desktop search result from its URL', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const old = server.receive(room.id, { body: 'Archived lunch' })
+    for (let i = 0; i < TIMELINE_PAGE; i++) server.receive(room.id, { body: `filler ${i}` })
+    const base = `/rooms/${room.id}`
+    const path = `${base}/search/Lunch/at/${old.id}`
+    history.replaceState(null, '', '/todos')
+    history.pushState(null, '', path)
+    const user = await start(path)
+    const search = screen.getByRole('complementary', { name: 'Search' })
+    await within(search).findByRole('button', { name: /Archived lunch/ })
+    await within(timeline()).findByText('Archived lunch')
+    await waitFor(() => expect(document.activeElement).toBe(line('Archived lunch')))
+    await user.click(within(search).getByRole('button', { name: 'Close search' }))
+    expect(location.pathname).toBe(base)
+    await backInHistory()
+    expect(location.pathname).toBe('/todos')
+  })
+
+  it.each(['bare room', 'timeline jump'])('keeps a %s with extra slashes under the thread result', async (from) => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const root = server.receive(room.id, { body: 'Plans' })
+    const reply = server.receiveInThread(room.id, root, { body: 'Lunch on Saturday' })
+    const base = `/rooms/${room.id}`
+    const predecessor = from === 'bare room' ? `${base}//` : `${base}//at/${root.id}/`
+    history.replaceState(null, '', '/todos')
+    history.pushState(null, '', predecessor)
+    const user = await start(predecessor)
+
+    await user.type(screen.getByRole('searchbox'), 'Lunch{Enter}')
+    await user.click(await screen.findByRole('button', { name: /Lunch on Saturday/ }))
+    await waitFor(() => expect(location.pathname).toBe(`${base}/threads/${root.id}/at/${reply.id}`))
+
+    await backInHistory()
+    expect(location.pathname).toBe(predecessor)
+    expect(screen.queryByRole('complementary', { name: 'Thread' })).toBeNull()
+    await backInHistory()
+    expect(location.pathname).toBe('/todos')
+  })
+
+  it.each(['/rooms/1//info', '/rooms//1/info'])('shows the matched room info at %s', async (alias) => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const base = `/rooms/${room.id}`
+    history.replaceState(null, '', base)
+    history.pushState(null, '', alias)
+    const user = await start(alias)
+    expect(screen.getByRole('searchbox', { name: 'Search Lounge' })).toBeTruthy()
+    expect(within(screen.getByRole('navigation')).getByRole('link', { name: 'Lounge' }).getAttribute('aria-current')).toBe('page')
+    const info = screen.getByRole('complementary', { name: 'Room info' })
+    await user.click(within(info).getByRole('button', { name: 'Close room info' }))
+    expect(location.pathname).toBe(base)
+    await backInHistory()
+    expect(location.pathname).toBe(base)
+    expect(screen.queryByRole('complementary', { name: 'Room info' })).toBeNull()
+  })
+
+  it.each(['/rooms/1//search/Lunch', '/rooms//1/search/Lunch'])('replaces the search matched at %s', async (alias) => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    server.receive(room.id, { body: 'Lunch plans' })
+    const base = `/rooms/${room.id}`
+    history.replaceState(null, '', '/drafts')
+    history.pushState(null, '', alias)
+    const user = await start(alias)
+    const box = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search Lounge' })
+    expect(box.value).toBe('Lunch')
+    const search = screen.getByRole('complementary', { name: 'Search' })
+    await within(search).findByRole('button', { name: /Lunch plans/ })
+    await user.clear(box)
+    await user.type(box, 'plans{Enter}')
+    expect(location.pathname).toBe(`${base}/search/plans`)
+    await backInHistory()
+    expect(location.pathname).toBe('/drafts')
+    await backInHistory(1)
+    await user.click(screen.getByRole('button', { name: 'Close search' }))
+    expect(location.pathname).toBe(base)
+    await backInHistory()
+    expect(location.pathname).toBe('/drafts')
+  })
+
+  it('replaces room info with a thread chosen from search', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const root = server.receive(room.id, { body: 'Plans' })
+    const reply = server.receiveInThread(room.id, root, { body: 'Lunch on Saturday' })
+    const base = `/rooms/${room.id}`
+    const user = await start(base)
+
+    await user.click(screen.getByRole('link', { name: /members?$/ }))
+    expect(location.pathname).toBe(`${base}/info`)
+    await user.type(screen.getByRole('searchbox', { name: 'Search Lounge' }), 'Lunch{Enter}')
+    const results = await screen.findByRole('list', { name: 'Results' })
+    expect(location.pathname).toBe(`${base}/search/Lunch`)
+    await user.click(within(results).getByRole('button', { name: /Lunch on Saturday/ }))
+    await screen.findByRole('complementary', { name: 'Thread' })
+    expect(location.pathname).toBe(`${base}/threads/${root.id}/at/${reply.id}`)
+
+    await user.click(screen.getByRole('button', { name: 'Close thread' }))
+    expect(location.pathname).toBe(base)
+    await backInHistory()
+    expect(location.pathname).toBe(base)
+    expect(screen.queryByRole('complementary', { name: 'Room info' })).toBeNull()
+    expect(screen.queryByRole('complementary', { name: 'Thread' })).toBeNull()
+  })
+
+  it('focuses a reply chosen from search over its already loaded thread', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const root = server.receive(room.id, { body: 'Plans' })
+    const reply = server.receiveInThread(room.id, root, { body: 'Lunch on Saturday' })
+    const user = await start(`/rooms/${room.id}`)
+    await user.click(await within(timeline()).findByRole('link', { name: /1 reply/ }))
+    await within(screen.getByRole('list', { name: 'Thread messages' })).findByText('Lunch on Saturday')
+
+    await user.type(screen.getByRole('searchbox', { name: 'Search Lounge' }), 'Lunch{Enter}')
+    const results = await screen.findByRole('list', { name: 'Results' })
+    await user.click(within(results).getByRole('button', { name: /Lunch on Saturday/ }))
+    const thread = await screen.findByRole('list', { name: 'Thread messages' })
+    expect(document.activeElement).toBe(thread.querySelector(`[data-event="${reply.id}"]`))
+  })
+
+  it('opens details for an event outside the loaded timeline by URL', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const old = server.receive(room.id, { body: 'Archived note' })
+    for (let i = 0; i < TIMELINE_PAGE; i++) server.receive(room.id, { body: `filler ${i}` })
+    await start(`/rooms/${room.id}/events/${old.id}`)
+    const details = screen.getByRole('complementary', { name: 'Message details' })
+    await within(details).findByText(old.event_id, { exact: true })
+    expect(within(timeline()).queryByText('Archived note')).toBeNull()
+  })
+
+  it('can close details for an event that is missing', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const base = `/rooms/${room.id}`
+    const user = await start(`${base}/events/999`)
+    const details = screen.getByRole('complementary', { name: 'Message details' })
+    await within(details).findByText('Message not found.')
+    await user.click(within(details).getByRole('button', { name: 'Close message details' }))
+    expect(location.pathname).toBe(base)
+    expect(screen.queryByRole('complementary', { name: 'Message details' })).toBeNull()
   })
 
   it('pins messages, which a bar under the header shows in turn', async () => {
@@ -3125,7 +3559,7 @@ describe('room timeline', () => {
     const root = server.receive(room.id, { body: 'Plans?' })
     server.receiveInThread(room.id, root, { body: 'Saturday' })
     const user = await start(`/rooms/${room.id}`)
-    await user.click(await within(timeline()).findByRole('button', { name: /1 reply/ }))
+    await user.click(await within(timeline()).findByRole('link', { name: /1 reply/ }))
     const thread = screen.getByRole('complementary', { name: 'Thread' })
     const follow = await within(thread).findByRole('button', { name: 'Follow' })
     expect(follow.getAttribute('aria-pressed')).toBe('false')
@@ -3144,7 +3578,7 @@ describe('room timeline', () => {
     const root = server.receive(room.id, { body: 'Plans?' })
     server.receiveInThread(room.id, root, { body: 'Saturday' })
     const user = await start(`/rooms/${room.id}`)
-    await user.click(await within(timeline()).findByRole('button', { name: /1 reply/ }))
+    await user.click(await within(timeline()).findByRole('link', { name: /1 reply/ }))
     const thread = screen.getByRole('complementary', { name: 'Thread' })
     await within(thread).findByText('Saturday')
     expect(within(thread).queryByRole('button', { name: /^Follow/ })).toBeNull()
@@ -3163,7 +3597,7 @@ describe('room timeline', () => {
     const saturday = server.receiveInThread(room.id, root, { body: 'Saturday' })
     const sunday = server.receiveInThread(room.id, root, { body: 'Or Sunday' })
     const user = await start(`/rooms/${room.id}`)
-    await user.click(await within(timeline()).findByRole('button', { name: /2 replies/ }))
+    await user.click(await within(timeline()).findByRole('link', { name: /2 replies/ }))
     const thread = screen.getByRole('complementary', { name: 'Thread' })
     const bar = await within(thread).findByRole('toolbar', { name: 'Catching up on the thread' })
     expect(bar.textContent).toContain('2 new replies')
@@ -3184,7 +3618,7 @@ describe('room timeline', () => {
     const root = server.receive(room.id, { body: 'Plans?' })
     const saturday = server.receiveInThread(room.id, root, { body: 'Saturday' })
     const user = await start(`/rooms/${room.id}`)
-    await user.click(await within(timeline()).findByRole('button', { name: /1 reply/ }))
+    await user.click(await within(timeline()).findByRole('link', { name: /1 reply/ }))
     const thread = screen.getByRole('complementary', { name: 'Thread' })
     ;(await within(thread).findByText('Saturday')).closest('li')!.focus()
     await user.keyboard('{Escape}')
@@ -3194,6 +3628,279 @@ describe('room timeline', () => {
     ;(await within(thread).findByText('Saturday')).closest('li')!.focus()
     await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Thread' })).toBeNull())
+  })
+
+  it('closes a thread on Back without replacing the room or scrolling its timeline', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const root = server.receive(room.id, { body: 'Plans' })
+    server.receiveInThread(room.id, root, { body: 'Saturday' })
+    const base = `/rooms/${room.id}`
+    const user = await start(base)
+    const view = () => screen.getByRole('region', { name: 'Lounge' })
+    const scroller = () => within(view()).getByRole('group', { name: 'Messages' })
+    const composer = () => within(view()).getByRole('textbox', { name: 'Message Lounge' })
+    const roomNode = view()
+    const timelineNode = timeline()
+    const scrollNode = scroller()
+    const composerNode = composer()
+    const summary = await within(timelineNode).findByRole('link', { name: /1 reply/ })
+    const originalLine = line('Plans')
+    originalLine.focus()
+    scrollNode.scrollTop = 120
+
+    const expectSameRoom = () => {
+      expect(view()).toBe(roomNode)
+      expect(timeline()).toBe(timelineNode)
+      expect(scroller()).toBe(scrollNode)
+      expect(scrollNode.scrollTop).toBe(120)
+      expect(composer()).toBe(composerNode)
+    }
+    await user.click(summary)
+    await screen.findByRole('complementary', { name: 'Thread' })
+    expect(location.pathname).toBe(`${base}/threads/${root.id}`)
+    expectSameRoom()
+
+    const restore = vi.spyOn(originalLine, 'focus')
+    await backInHistory()
+    expect(restore).toHaveBeenCalledWith({ preventScroll: true })
+    expect(document.activeElement).toBe(originalLine)
+    expect(location.pathname).toBe(base)
+    expect(screen.queryByRole('complementary', { name: 'Thread' })).toBeNull()
+    expectSameRoom()
+  })
+
+  it('positions a remounted timeline at its restored line', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    server.receive(room.id, { body: 'Earlier message' })
+    const base = `/rooms/${room.id}`
+    const user = await start(base)
+    const original = (await within(timeline()).findByText('Earlier message')).closest('li')!
+    original.focus()
+    await user.click(within(screen.getByRole('navigation')).getByRole('link', { name: 'Drafts' }))
+    await waitFor(() => expect(location.pathname).toBe('/drafts'))
+
+    const positioned = vi.spyOn(Element.prototype, 'scrollIntoView')
+    try {
+      await backInHistory()
+      const restored = line('Earlier message')
+      expect(restored).not.toBe(original)
+      expect(document.activeElement).toBe(restored)
+      expect(positioned.mock.contexts).toContain(restored)
+    } finally {
+      positioned.mockRestore()
+    }
+  })
+
+  it('does not carry focus from a same-URL Back into reopening a cached thread', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const root = server.receive(room.id, { body: 'Plans' })
+    server.receiveInThread(room.id, root, { body: 'Saturday' })
+    server.receive(room.id, { body: 'Something else' })
+    const base = `/rooms/${room.id}`
+    const user = await start(base)
+    const summary = await within(timeline()).findByRole('link', { name: /1 reply/ })
+
+    line('Plans').focus()
+    await user.click(summary)
+    let thread = screen.getByRole('complementary', { name: 'Thread' })
+    await within(thread).findByText('Saturday')
+    const threadBox = () => within(thread).getByRole('textbox')
+    await waitFor(() => expect(document.activeElement).toBe(threadBox()))
+    await user.click(within(thread).getByRole('button', { name: 'Close thread' }))
+    line('Something else').focus()
+
+    await backInHistory()
+    expect(location.pathname).toBe(base)
+    await expectFocus(`event-${root.id}`)
+    await backInHistory(1)
+    await expectFocus(line('Something else').id)
+    await backInHistory()
+    await user.click(summary)
+    thread = screen.getByRole('complementary', { name: 'Thread' })
+    await expectFocus(threadBox().id)
+  })
+
+  describe('focus ownership', () => {
+    function focusRoom() {
+      server.addMatrixAccount()
+      const room = server.addRoom('Lounge')
+      const root = server.receive(room.id, { body: 'Plans' })
+      const reply = server.receiveInThread(room.id, root, { body: 'Quarterly first' })
+      const other = server.receiveInThread(room.id, root, { body: 'Quarterly second' })
+      const anchor = server.receive(room.id, { body: 'Quarterly anchor' })
+      const base = `/rooms/${room.id}`
+      const thread = `${base}/threads/${root.id}`
+      return { room, root, reply, other, anchor, base, thread, target: `${thread}/at/${reply.id}` }
+    }
+
+    function holdDrafts() {
+      const request = server.request.bind(server)
+      const { promise, resolve } = Promise.withResolvers<void>()
+      server.request = async (body) => {
+        if (body.type === 'list_room_drafts') await promise
+        return request(body)
+      }
+      return resolve
+    }
+
+    async function searchResult(user: Awaited<ReturnType<typeof start>>) {
+      await user.keyboard('/')
+      await user.type(screen.getByRole('searchbox'), 'Quarterly{Enter}')
+      const search = await screen.findByRole('complementary', { name: 'Search' })
+      return within(search).findByRole('button', { name: /Quarterly first/ })
+    }
+
+    async function preloadRoom() {
+      client.reset()
+      await waitFor(() => {
+        expect(client.matrix.rooms.value).not.toBeNull()
+        expect(client.matrix.drafts.drafts.value).not.toBeNull()
+      })
+    }
+
+    it('records the room box without a focus change after mounting', async () => {
+      const { base } = focusRoom()
+      await preloadRoom()
+      const user = await start(base)
+      await expectFocus('message-box')
+      await user.click(await within(timeline()).findByRole('link', { name: /2 replies/ }))
+      await expectFocus('thread-box')
+      await backInHistory()
+      await expectFocus('message-box')
+    })
+
+    it('records the opened reply on its first showing', async () => {
+      const { target, reply, root, room } = focusRoom()
+      await preloadRoom()
+      const thread = client.matrix.thread(room.id, root.id)
+      await waitFor(() => expect(thread.state.value).not.toBeNull())
+      const user = await start(target)
+      await expectFocus(`thread-event-${reply.id}`)
+      await user.click(within(screen.getByRole('navigation')).getByRole('link', { name: /^Inbox/ }))
+      await screen.findByRole('listbox', { name: 'Messages' })
+      await backInHistory()
+      await expectFocus(`thread-event-${reply.id}`)
+    })
+
+    it.each(['reply', 'jump', 'search Escape'])('keeps %s focus when drafts arrive late', async (from) => {
+      const { base, target, reply, anchor } = focusRoom()
+      const release = holdDrafts()
+      const user = await start(from === 'reply' ? target : from === 'jump' ? `${base}/at/${anchor.id}` : base)
+      const id = from === 'reply' ? `thread-event-${reply.id}` : `event-${anchor.id}`
+      if (from === 'search Escape') {
+        ;(await within(timeline()).findByText('Quarterly anchor')).closest('li')!.focus()
+        ;(await searchResult(user)).focus()
+        await user.keyboard('{Escape}')
+        await waitFor(() => expect(location.pathname).toBe(base))
+      }
+      await expectFocus(id)
+      release()
+      await waitFor(() => expect(document.getElementById(from === 'reply' ? 'thread-box' : 'message-box')).toBeTruthy())
+      await expectFocus(id)
+    })
+
+    it.each(['room', 'thread'])('focuses the late %s box when still at rest', async (view) => {
+      const { base, thread } = focusRoom()
+      const release = holdDrafts()
+      await start(view === 'thread' ? thread : base)
+      const id = view === 'thread' ? 'thread-box' : 'message-box'
+      expect(document.getElementById(id)).toBeNull()
+      release()
+      await expectFocus(id)
+    })
+
+    it.each(['reply', 'other reply', 'timeline line', 'phone reply'])('returns to the %s after search Escape', async (from) => {
+      const { target, reply, other, anchor } = focusRoom()
+      const user = await start(target)
+      await expectFocus(`thread-event-${reply.id}`)
+      const id = from === 'other reply' ? `thread-event-${other.id}`
+        : from === 'timeline line' ? `event-${anchor.id}` : `thread-event-${reply.id}`
+      document.getElementById(id)!.focus()
+      const result = await searchResult(user)
+      if (from === 'phone reply') result.closest('aside')!.style.position = 'absolute'
+      result.focus()
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(location.pathname).toBe(target))
+      await expectFocus(id)
+    })
+
+    it.each(['result button', 'timeline line'])('keeps the displayed search result on Escape from the %s', async (from) => {
+      const { base, root, anchor } = focusRoom()
+      const user = await start(base)
+      ;(await within(timeline()).findByText('Plans')).closest('li')!.focus()
+      await expectFocus(`event-${root.id}`)
+      await searchResult(user)
+      const result = screen.getByRole('button', { name: /Quarterly anchor/ })
+      result.closest('aside')!.style.position = 'static'
+      await user.click(result)
+      await expectFocus(`event-${anchor.id}`)
+      if (from === 'result button') result.focus()
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(location.pathname).toBe(base))
+      await expectFocus(`event-${anchor.id}`)
+    })
+
+    it('enters the timeline on Escape from a linked search', async () => {
+      const { base, anchor } = focusRoom()
+      const user = await start(`${base}/search/Quarterly`)
+      ;(await screen.findByRole('button', { name: /Quarterly first/ })).focus()
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(location.pathname).toBe(base))
+      await expectFocus(`event-${anchor.id}`)
+    })
+
+    it('leaves focus to a fresh route that overtakes a pending arrival', async () => {
+      const { base, target, reply, anchor } = focusRoom()
+      const user = await start(base)
+      ;(await within(timeline()).findByText('Quarterly anchor')).closest('li')!.focus()
+      await expectFocus(`event-${anchor.id}`)
+      await user.click(screen.getByRole('link', { name: /^\d+ members?$/ }))
+      await screen.findByRole('complementary', { name: 'Room info' })
+
+      // A second navigation in the same dispatch, before Preact commits.
+      const link = document.createElement('a')
+      link.href = target
+      document.body.append(link)
+      try {
+        window.addEventListener('popstate', () => fireEvent.click(link), { once: true })
+        await backInHistory()
+        expect(location.pathname).toBe(target)
+        await expectFocus(`thread-event-${reply.id}`)
+      } finally {
+        link.remove()
+      }
+    })
+
+    it('keeps the view focus when leaving the room via its header search field', async () => {
+      const { base, anchor } = focusRoom()
+      const user = await start(base)
+      ;(await within(timeline()).findByText('Quarterly anchor')).closest('li')!.focus()
+      await user.keyboard('/')
+      expect(document.activeElement).toBe(screen.getByRole('searchbox'))
+      await user.click(within(screen.getByRole('navigation')).getByRole('link', { name: /^Inbox/ }))
+      await screen.findByRole('listbox', { name: 'Messages' })
+      await backInHistory()
+      await expectFocus(`event-${anchor.id}`)
+    })
+  })
+
+  it('stays on the bare room on Back after closing a thread', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const root = server.receive(room.id, { body: 'Plans' })
+    server.receiveInThread(room.id, root, { body: 'Saturday' })
+    const base = `/rooms/${room.id}`
+    const user = await start(base)
+
+    await user.click(await within(timeline()).findByRole('link', { name: /1 reply/ }))
+    await user.click(await screen.findByRole('button', { name: 'Close thread' }))
+    expect(location.pathname).toBe(base)
+    await backInHistory()
+    expect(location.pathname).toBe(base)
+    expect(screen.queryByRole('complementary', { name: 'Thread' })).toBeNull()
   })
 
   it('opens threads beside the timeline, which sum them up, and replies in them', async () => {
@@ -3206,7 +3913,7 @@ describe('room timeline', () => {
     await within(timeline()).findByText('Main line')
     // The thread's message is the thread's; its root sums it up.
     expect(within(timeline()).getAllByText('Saturday')).toHaveLength(1)
-    const summary = within(line('Plans?')).getByRole('button', { name: /1 reply/ })
+    const summary = within(line('Plans?')).getByRole('link', { name: /1 reply/ })
     expect(summary.textContent).toContain('Saturday')
 
     await user.click(summary)
@@ -3240,7 +3947,7 @@ describe('room timeline', () => {
     // As more come, the thread and its summary follow.
     server.receiveInThread(room.id, root, { body: 'Noon' })
     await within(thread).findByText('Noon')
-    await within(line('Plans?')).findByRole('button', { name: /2 replies/ })
+    await within(line('Plans?')).findByRole('link', { name: /2 replies/ })
 
     await user.click(within(thread).getByRole('button', { name: 'Close thread' }))
     expect(screen.queryByRole('complementary', { name: 'Thread' })).toBeNull()
@@ -3359,7 +4066,7 @@ describe('room timeline', () => {
       powers: { invite: true, name: true, topic: false },
     })
     const user = await start(`/rooms/${room.id}`)
-    await user.click(await screen.findByRole('button', { name: '3 members' }))
+    await user.click(await screen.findByRole('link', { name: '3 members' }))
     const info = await screen.findByRole('complementary', { name: 'Room info' })
     const joined = await within(info).findByRole('region', { name: 'Joined' })
     expect(within(joined).getAllByRole('listitem').map((li) => li.getAttribute('aria-label'))).toEqual([
@@ -3373,7 +4080,7 @@ describe('room timeline', () => {
     // A member's profile, from the list, and back to it.
     const profile = async (name: string) => {
       const list = screen.getByRole('complementary', { name: 'Room info' })
-      await user.click(within(list).getByRole('button', { name: new RegExp(`^${name}`) }))
+      await user.click(within(list).getByRole('link', { name: new RegExp(`^${name}`) }))
       return screen.getByRole('complementary', { name: 'Member' })
     }
     const back = (panel: HTMLElement) => user.click(within(panel).getByRole('button', { name: 'Back to room info' }))
@@ -3436,7 +4143,7 @@ describe('room timeline', () => {
     server.receive(room.id, { body: 'Hello', sender: '@bob:example.org', sender_name: 'Bob' })
     const user = await start(`/rooms/${room.id}`)
     await within(timeline()).findByText('Hello')
-    await user.click(within(timeline()).getByTitle('@bob:example.org'))
+    await user.click(within(line('Hello')).getByRole('link', { name: 'Bob' }))
     const panel = await screen.findByRole('complementary', { name: 'Member' })
     expect(within(panel).getByRole('heading', { name: 'Bob' })).toBeTruthy()
     expect(await within(panel).findByText('Admin')).toBeTruthy()

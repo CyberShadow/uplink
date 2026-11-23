@@ -1,5 +1,5 @@
 import type { ReadonlySignal } from '@preact/signals'
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import { lazy, LocationProvider, Route, Router, useLocation } from 'preact-iso'
 import type { Status } from '../connection'
 import type { Account } from '../generated/protocol'
@@ -7,9 +7,9 @@ import { EMPTY } from '../compose/reply'
 import { ServicesContext, useServices } from '../context'
 import { useFavicon } from '../favicon'
 import { Attention } from '../marks'
-import { restoreFocus } from '../historyFocus'
+import { useEntryFocus } from '../historyFocus'
 import { cycleRegion, enterRegion, useRegion } from '../regions'
-import { rest, useRest } from '../rest'
+import { useRest } from '../rest'
 import { keepFocus, useKeymap } from '../keymap'
 import type { Client } from '../stores/client'
 import { Backdrop } from './Backdrop'
@@ -25,6 +25,7 @@ import { Nav } from './Nav'
 import { NoticeBar } from './NoticeBar'
 import { useNotifications, useReminders } from './Notifications'
 import { RoomView } from './Room'
+import { roomRoutes } from '../roomRoutes'
 import { composePath, Drafts } from './Outgoing'
 import { SearchBox } from './SearchBox'
 import { SearchHelp } from './SearchHelp'
@@ -68,14 +69,8 @@ function Shell() {
   const main = useRef<HTMLElement>(null)
   useRest(main)
   useRegion('main', main, () => main.current!.focus())
-  // A view shown has the focus it had, if gone back or forward to; else
-  // the focus it takes (a room's box), or it rests: not that of a field
-  // outside it, as the search box, left from the view before. After its
-  // own effects, as a parent's run after its children's.
-  useLayoutEffect(() => {
-    if (restoreFocus()) return
-    if (!main.current!.contains(document.activeElement)) rest()
-  }, [path])
+  // A view shown has the focus it had on a return, or the focus it takes.
+  useEntryFocus(main)
 
   /** The account on show, or else the first. */
   const account = () => {
@@ -167,10 +162,8 @@ function Shell() {
           <Route path="/calendar/:view/:date/:event?" component={Calendar} />
           <Route path="/compose/:draft" component={Compose} />
           <Route path="/drafts" component={Drafts} />
-          <Route path="/rooms/:room" component={RoomView} />
-          <Route path="/rooms/:room/search/:words" component={RoomView} />
-          <Route path="/rooms/:room/at/:event" component={RoomView} />
-          <Route path="/rooms/:room/threads/:thread" component={RoomView} />
+          {/* A room stays mounted as it moves between these routes. */}
+          {roomRoutes.map(([path, kind]) => <Route path={path} component={RoomView} kind={kind} />)}
           <Route path="/matrix/:account/security" component={SecurityView} />
           <Route default component={NotFound} />
         </Router>

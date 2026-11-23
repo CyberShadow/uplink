@@ -4,8 +4,8 @@
 // sent follow, and the box to write one. Beside it, a panel: the room's
 // info, a member's, or a thread.
 
-import type { RefObject } from 'preact'
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import type { JSX, RefObject } from 'preact'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { useVisible } from '../marks'
 import { useLocation } from 'preact-iso'
 import type {
@@ -39,10 +39,12 @@ import { RoomSearch } from './RoomSearch'
 import { Composer, type Mode, useMode } from './RoomComposer'
 import { MemberPanel, RoomInfo } from './RoomInfo'
 import { MessageDetails } from './RoomMessage'
-import { ThreadPanel } from './RoomThread'
+import { focusThreadTarget, ThreadPanel } from './RoomThread'
 import { RoomTagPicker } from './RoomTagPicker'
 import { tagName } from '../roomTags'
 import { useTitle } from '../title'
+import { matchRoomRoute, type RoomRouteKind } from '../roomRoutes'
+import { arrivingFocus, firstShown, goBack } from '../historyFocus'
 
 export function roomPath(room: number): string {
   return `/rooms/${room}`
@@ -53,14 +55,13 @@ export function roomSearchPath(room: number, words: string): string {
   return `${roomPath(room)}/search/${encodeURIComponent(words)}`
 }
 
-/** The room, its thread of `root` open, and the thread's box focused. */
-export function roomThreadPath(room: number, root: number): string {
-  return `${roomPath(room)}/threads/${root}`
-}
-
-/** Where a box is written in: its thread, or the room. */
+/** Where a box is written in: its thread, at its box, or the room. */
 export function roomBoxPath(at: RoomBox): string {
   return at.thread === null ? roomPath(at.room) : roomThreadPath(at.room, at.thread)
+}
+
+function roomSearchEventPath(room: number, words: string, event: RoomEventId): string {
+  return `${roomSearchPath(room, words)}/at/${event}`
 }
 
 /** The room, at one of its messages: shown, and its line focused. */
@@ -68,8 +69,97 @@ export function roomEventPath(room: number, event: number): string {
   return `${roomPath(room)}/at/${event}`
 }
 
-export function RoomView(props: { room?: string; words?: string; event?: string; thread?: string }) {
+export function roomInfoPath(room: number): string {
+  return `${roomPath(room)}/info`
+}
+
+export function roomMemberPath(room: number, user: string, fromInfo = false): string {
+  return `${fromInfo ? roomInfoPath(room) : roomPath(room)}/members/${encodeURIComponent(user)}`
+}
+
+export function roomThreadPath(room: number, root: RoomEventId, focus: ThreadOpened['focus'] = 'box'): string {
+  const path = `${roomPath(room)}/threads/${root}`
+  return focus === 'box' ? path : `${path}/at/${focus}`
+}
+
+function roomDetailsPath(room: number, event: RoomEventId): string {
+  return `${roomPath(room)}/events/${event}`
+}
+
+export function RoomPanelLink({ go, href, children, ...props }: JSX.IntrinsicElements['a'] & { href: string; go: () => void }) {
+  return (
+    <a
+      {...props}
+      href={href}
+      onClick={(event) => {
+        if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        event.preventDefault()
+        event.stopPropagation()
+        go()
+      }}
+    >
+      {children}
+    </a>
+  )
+}
+
+function searchedHere(): boolean {
+  return (history.state as { searchedOver?: boolean } | null)?.searchedOver === true
+}
+
+function routeSearch(route: ReturnType<typeof useLocation>['route'], target: string, replacing: boolean) {
+  const marked = !replacing || searchedHere()
+  route(target, replacing)
+  if (marked) history.replaceState({ ...history.state, searchedOver: true }, '')
+}
+
+export function searchRoom(
+  route: ReturnType<typeof useLocation>['route'],
+  room: number,
+  words: string,
+  current: { words?: string; at?: string },
+) {
+  if (words !== current.words || current.at !== undefined) {
+    routeSearch(route, roomSearchPath(room, words), current.words !== undefined)
+  }
+}
+
+type RoomRoute = {
+  kind: RoomRouteKind
+  path?: string
+  room?: string
+  words?: string
+  at?: string
+  member?: string
+  root?: string
+  focus?: string
+  event?: string
+}
+
+function roomPanel(props: RoomRoute): Panel {
+  switch (props.kind) {
+    case 'room':
+    case 'jump':
+      return null
+    case 'search':
+      return { type: 'search', words: props.words!, at: props.at === undefined ? null : Number(props.at) }
+    case 'info':
+      return { type: 'info' }
+    case 'info-member':
+    case 'member':
+      return { type: 'member', user: props.member!, fromInfo: props.kind === 'info-member' }
+    case 'thread': {
+      const focus = props.focus === undefined ? 'box' : props.focus === 'first' ? 'first' : Number(props.focus)
+      return { type: 'thread', root: Number(props.root), focus }
+    }
+    case 'message':
+      return { type: 'message', event: Number(props.event) }
+  }
+}
+
+export function RoomView(props: RoomRoute) {
   const { matrix } = useServices()
+  const first = useMemo(firstShown, [props.path])
   const rooms = matrix.rooms.value
   const room = rooms?.find((r) => String(r.id) === props.room)
   useTitle(...(room ? [room.name] : []))
@@ -79,18 +169,26 @@ export function RoomView(props: { room?: string; words?: string; event?: string;
     <Timeline
       key={room.id}
       room={room}
-      words={props.words === undefined ? null : decodeURIComponent(props.words)}
-      at={props.event === undefined ? null : Number(props.event)}
-      thread={props.thread === undefined ? null : Number(props.thread)}
+      panel={roomPanel(props)}
+      at={first && props.at !== undefined ? Number(props.at) : null}
+      first={first}
     />
   )
 }
 
-/** `words`: those its messages are searched for, if any; `at`: the
- * message it is opened at; `thread`: the root of the thread opened. */
-function Timeline(props: { room: Room; words: string | null; at: RoomEventId | null; thread: RoomEventId | null }) {
-  const { room, words, at: opened_at, thread } = props
-  const { route } = useLocation()
+/** A newly mounted timeline has no scroll position to keep. */
+export function useInitialTimelinePosition(list: RefObject<HTMLOListElement>) {
+  useLayoutEffect(() => {
+    const id = arrivingFocus()
+    const target = id === null ? null : document.getElementById(id)
+    if (target && list.current!.contains(target)) target.scrollIntoView({ block: 'nearest' })
+  }, [list])
+}
+
+/** `at`: the message the timeline is opened at. */
+function Timeline(props: { room: Room; panel: Panel; at: RoomEventId | null; first: boolean }) {
+  const { room, panel, at: opened_at } = props
+  const { route, path } = useLocation()
   const { matrix } = useServices()
   const timeline = matrix.timeline(room.id)
   const events = timeline.events.value
@@ -99,25 +197,47 @@ function Timeline(props: { room: Room; words: string | null; at: RoomEventId | n
   const composer = useRef<HTMLTextAreaElement>(null)
   const at = useMemo(() => ({ room: room.id, thread: null }), [room.id])
   const [mode, setMode] = useMode(at)
-  // A search, or a thread, opened by the path shows over another panel,
-  // which closing it shows again.
-  const [opened, setOpened] = useState<Panel>(null)
-  const routed = useMemo<Panel>(
-    () =>
-      words !== null ? { type: 'search', words } : thread !== null ? { type: 'thread', root: thread, focus: 'box' } : null,
-    [words, thread],
-  )
-  const panel = routed ?? opened
-  const setPanel = (panel: Panel) => {
-    if (routed !== null) route(roomPath(room.id))
-    setOpened(panel)
+  const base = roomPath(room.id)
+  const info = roomInfoPath(room.id)
+  const closePanel = () => {
+    if (panel?.type === 'search' && searchedHere()) goBack({ focus: 'kept' })
+    else route(base, true)
+  }
+  // Give back the room's focus unless search showed a result beside it
+  // or was linked to directly.
+  const escapeSearch = (shown: RoomEventId | null) => {
+    if (searchedHere() && shown === null) goBack({ focus: 'had' })
+    else {
+      closePanel()
+      enterRegion('timeline')
+    }
+  }
+  const navigate = (href: string) => {
+    const current = matchRoomRoute(path)!
+    const next = matchRoomRoute(href)!
+    if (current.pattern === next.pattern && Object.entries(current.params).every(([name, value]) => next.params[name] === value)) return
+    if (panel?.type === 'search' && searchedHere()) {
+      goBack({
+        then: (arrived) => {
+          const previous = matchRoomRoute(arrived)
+          const replace = previous?.params.room === String(room.id) && previous.kind !== 'room' && previous.kind !== 'jump'
+          return { url: href, replace }
+        },
+      })
+    } else route(href, panel !== null)
+  }
+  const toggleInfo = () => (panel?.type === 'info' ? closePanel() : navigate(info))
+  const openThread = (root: RoomEventId, focus: ThreadOpened['focus']) => {
+    if (panel?.type === 'thread' && panel.root === root && panel.focus === focus) focusThreadTarget(root, focus)
+    else navigate(roomThreadPath(room.id, root, focus))
   }
   const [tagging, setTagging] = useState(false)
   const write = () => composer.current?.focus()
-  const openMember = (user: string) => setPanel({ type: 'member', user, back: false })
+  const openMember = (user: string) => navigate(roomMemberPath(room.id, user))
   const scroller = useRef<HTMLDivElement>(null)
   const scrolling = pages(scroller)
   const listed = useRef<HTMLOListElement>(null)
+  useInitialTimelinePosition(listed)
   // From no line (those of a list have its own), to the latest.
   const toLatest = () => moveLine(listed.current!, -1)
   const toEarliest = () => lineOf(listed.current!)?.focus()
@@ -131,15 +251,16 @@ function Timeline(props: { room: Room; words: string | null; at: RoomEventId | n
   })
   // With no line chosen, the messages have the focus as a whole: where
   // it rests in a room, and its one Tab stop, which a line chosen is.
-  useRest(scroller)
+  // Make the scroller focusable before registering it as the rest spot.
   useStops(scroller, LINE, (last) => last?.closest(LINE) ?? null, 'empty')
+  useRest(scroller)
   const reading = useReading(room, events, me, listed, scroller)
   const behind = reading.behind.length > 0 || reading.more
   useKeymap({
     reply: write,
     write,
     label: () => setTagging(true),
-    info: () => setPanel(panel?.type === 'info' ? null : { type: 'info' }),
+    info: toggleInfo,
     ...lines(toLatest, toLatest),
     first: toEarliest,
     last: toLatest,
@@ -147,36 +268,41 @@ function Timeline(props: { room: Room; words: string | null; at: RoomEventId | n
     jumpToUnread: reading.jumpToFirstUnread,
     nextMention: reading.nextMention,
     // Else, home (`Shell`).
-    ...(panel ? { up: () => setPanel(null) } : behind && { up: reading.markRead }),
+    ...(panel ? { up: closePanel } : behind && { up: reading.markRead }),
   })
 
-  /** Shows the event, its line focused: in its thread; or in the
-   * timeline, once loaded and rendered. */
-  const show = async (event: RoomEvent) => {
-    if (event.thread_root !== null) {
-      setPanel({ type: 'thread', root: event.thread_root, focus: event.id })
-      return
-    }
-    await timeline.loadUntil(event.pos)
-    await new Promise(requestAnimationFrame)
-    reveal(event.id)
-    lineOf(listed.current!, event.id)?.focus()
+  const showLine = (id: RoomEventId) => {
+    reveal(id)
+    focusLine(id)
   }
-  // Opened at a message, it is shown, and its line has the focus, for
-  // the keys to act on it.
-  const showing = useRef(show)
-  showing.current = show
-  useEffect(() => {
-    if (opened_at === null) return
+  // Focus the opened message after it renders. Cancel at the next route
+  // commit, before an animation frame can reveal a line in the old view.
+  useLayoutEffect(() => {
+    const line = /^event-(\d+)$/.exec(arrivingFocus() ?? '')
+    const restored = line ? Number(line[1]) : null
+    // Loaded lines are restored by history without scrolling the timeline.
+    const target = opened_at ?? (
+      restored !== null && !timeline.events.peek()?.some((event) => event.id === restored) ? restored : null
+    )
+    if (target === null) return
     let current = true
-    void matrix.event(room.id, opened_at).then(async (event) => {
+    void matrix.event(room.id, target).then(async (event) => {
       if (!current || event === null) return
-      await showing.current(event)
+      if (event.thread_root !== null) {
+        route(roomThreadPath(room.id, event.thread_root, event.id), true)
+        return
+      }
+      await timeline.loadUntil(event.pos)
+      if (!current) return
+      await new Promise(requestAnimationFrame)
+      if (!current) return
+      reveal(event.id)
+      lineOf(listed.current!, event.id)?.focus()
     })
     return () => {
       current = false
     }
-  }, [matrix, room.id, opened_at])
+  }, [matrix, room.id, opened_at, path, timeline, route])
 
   const [overlay, outgoing] = useMemo(() => overlaid(events ?? [], sends, null), [events, sends])
   const receipts = timeline.receipts.value
@@ -235,16 +361,16 @@ function Timeline(props: { room: Room; words: string | null; at: RoomEventId | n
             <Icon name="tag" />
           </button>
           <span class={styles.muted}>
-            <button
-              type="button"
+            <RoomPanelLink
+              href={panel?.type === 'info' ? base : info}
               class={styles.link}
               aria-expanded={panel?.type === 'info'}
               title="Room info (m)"
               onMouseDown={keepFocus}
-              onClick={() => setPanel(panel?.type === 'info' ? null : { type: 'info' })}
+              go={toggleInfo}
             >
               {room.joined_members === 1 ? '1 member' : `${room.joined_members} members`}
-            </button>
+            </RoomPanelLink>
             {room.encrypted && ' · encrypted'}
           </span>
           <MembershipControls room={room} />
@@ -266,7 +392,7 @@ function Timeline(props: { room: Room; words: string | null; at: RoomEventId | n
             // Open, a message's details show the line that has the focus.
             onFocusIn={(event) => {
               const line = (event.target as Element).closest<HTMLElement>('[data-event]')
-              if (panel?.type === 'message' && line) setPanel({ type: 'message', event: Number(line.dataset.event) })
+              if (panel?.type === 'message' && line) navigate(roomDetailsPath(room.id, Number(line.dataset.event)))
             }}
           >
             {timeline.moreBefore.value && <Earlier room={room} />}
@@ -280,12 +406,12 @@ function Timeline(props: { room: Room; words: string | null; at: RoomEventId | n
               outgoing={outgoing}
               readers={readers}
               act={act}
-              openThread={(root, focus) => setPanel({ type: 'thread', root, focus })}
+              openThread={openThread}
               markUnreadFrom={reading.markUnreadFrom}
-              details={(event) => setPanel({ type: 'message', event })}
+              details={(event) => navigate(roomDetailsPath(room.id, event))}
               openMember={openMember}
               target={mode.type === 'new' ? null : mode.event.id}
-              closePanel={panel && (() => setPanel(null))}
+              closePanel={panel && closePanel}
             />
           </ol>
         </div>
@@ -308,8 +434,8 @@ function Timeline(props: { room: Room; words: string | null; at: RoomEventId | n
       {panel?.type === 'info' && (
         <RoomInfo
           room={room}
-          close={() => setPanel(null)}
-          openMember={(user) => setPanel({ type: 'member', user, back: true })}
+          close={closePanel}
+          openMember={(user) => navigate(roomMemberPath(room.id, user, true))}
         />
       )}
       {panel?.type === 'member' && (
@@ -317,8 +443,8 @@ function Timeline(props: { room: Room; words: string | null; at: RoomEventId | n
           key={panel.user}
           room={room}
           user={panel.user}
-          back={panel.back ? () => setPanel({ type: 'info' }) : null}
-          close={() => setPanel(null)}
+          back={panel.fromInfo ? () => navigate(info) : null}
+          close={closePanel}
           mention={(user, name) => {
             // As if typed where the caret is.
             const box = composer.current!
@@ -333,21 +459,31 @@ function Timeline(props: { room: Room; words: string | null; at: RoomEventId | n
           key={panel.words}
           room={room}
           words={panel.words}
-          close={() => route(roomPath(room.id))}
-          open={show}
+          escape={() => escapeSearch(panel.at)}
+          close={closePanel}
+          open={(event, coversRoom) => {
+            if (event.thread_root !== null) openThread(event.thread_root, event.id)
+            else if (coversRoom) navigate(roomEventPath(room.id, event.id))
+            else {
+              const target = roomSearchEventPath(room.id, panel.words, event.id)
+              if (panel.at === event.id) showLine(event.id)
+              else routeSearch(route, target, true)
+            }
+          }}
         />
       )}
       {panel?.type === 'thread' && (
         <ThreadPanel
           key={panel.root}
           room={room}
-          opened={panel}
+          root={panel.root}
+          focus={props.first ? panel.focus : null}
           me={me}
-          close={() => setPanel(null)}
+          close={closePanel}
           openMember={openMember}
         />
       )}
-      {panel?.type === 'message' && <Details room={room} events={events} readers={readers} id={panel.event} close={() => setPanel(null)} />}
+      {panel?.type === 'message' && <Details key={panel.event} room={room} events={events} readers={readers} id={panel.event} close={closePanel} />}
       {tagging && <RoomTagPicker rooms={[room]} close={() => setTagging(false)} />}
     </div>
   )
@@ -359,7 +495,7 @@ function RoomBox(props: Parameters<typeof Composer>[0]) {
   return <Composer {...props} />
 }
 
-/** A message's details, while it is in the timeline. */
+/** A message's details, whether in the loaded timeline or opened by ID. */
 function Details(props: {
   room: Room
   events: readonly RoomEvent[] | null
@@ -367,21 +503,30 @@ function Details(props: {
   id: RoomEventId
   close: () => void
 }) {
-  const event = props.events?.find((e) => e.id === props.id)
-  if (!event) return null
-  return (
-    <MessageDetails room={props.room} event={event} readers={props.readers.get(event.id) ?? NO_READERS} close={props.close} />
-  )
+  const { matrix } = useServices()
+  const { room, id } = props
+  const loaded = props.events?.find((event) => event.id === id)
+  const [fetched, setFetched] = useState<RoomEvent | null>()
+  useEffect(() => {
+    if (loaded) return
+    let current = true
+    void matrix.event(room.id, id).then((event) => {
+      if (current) setFetched(event)
+    })
+    return () => {
+      current = false
+    }
+  }, [matrix, room.id, id, loaded])
+  return <MessageDetails room={room} event={loaded ?? fetched} readers={props.readers.get(id) ?? NO_READERS} close={props.close} />
 }
 
 /** What shows beside the timeline, if anything. */
 type Panel =
   | null
   | { type: 'info' }
-  // `back`: opened from the room's info, to return to.
-  | { type: 'member'; user: string; back: boolean }
+  | { type: 'member'; user: string; fromInfo: boolean }
   | ({ type: 'thread' } & ThreadOpened)
-  | { type: 'search'; words: string }
+  | { type: 'search'; words: string; at: RoomEventId | null }
   | { type: 'message'; event: RoomEventId }
 
 /** A thread, as opened: each time, anew, even one already open, for it

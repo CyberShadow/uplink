@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'preact/hooks'
 import { useLocation } from 'preact-iso'
 import { useServices } from './context'
+import { matchRoomRoute } from './roomRoutes'
 import type { Account, Badges, Mark, Place } from './generated/protocol'
 import { allMailPath, inboxPath, mailPath } from './views/App'
 
@@ -63,8 +64,8 @@ export function placeOf(path: string, accounts: readonly Account[]): Place | nul
   if (shows(path, inboxPath())) return { kind: 'inboxes' }
   if (shows(path, '/todos')) return { kind: 'todos' }
   if (shows(path, '/calendar')) return { kind: 'calendar' }
-  const room = /^\/rooms\/(\d+)(\/|$)/.exec(path)
-  if (room) return { kind: 'room', room: Number(room[1]) }
+  const room = matchRoomRoute(path)?.params.room
+  if (room !== undefined && /^\d+$/.test(room)) return { kind: 'room', room: Number(room) }
   for (const account of accounts) {
     if (shows(path, allMailPath(account.id))) return { kind: 'account', account: account.id }
     const label = account.labels.find((l) => shows(path, mailPath(account.id, l.external_id)))

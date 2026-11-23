@@ -492,7 +492,7 @@ def hostile_matrix(page):
         "beyond": sorted({u for u in requests if not u.startswith(origin + "/")}),
         "dialogs": dialogs,
         "images": [img.get_attribute("src") for img in message.locator("img").all()],
-        "links": [a.get_attribute("href") for a in message.locator("a").all()],
+        "links": [a.get_attribute("href") for a in message.locator("[class*=html] a").all()],
     }
 
 
@@ -578,7 +578,7 @@ def room_keys(page):
     info = page.get_by_role("complementary", name="Room info")
     # Its controls, once its members are loaded: the header's are not
     # among them, and with none, → opens the line's thread instead.
-    expect(info.get_by_role("listitem").get_by_role("button").first).to_be_visible(timeout=15000)
+    expect(info.get_by_role("listitem").get_by_role("link").first).to_be_visible(timeout=15000)
     page.keyboard.press("ArrowRight")
     expect(info.locator(":focus")).to_have_count(1)
     page.screenshot(path=f"{SHOTS}/room-keys-info.png")

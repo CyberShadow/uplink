@@ -9,29 +9,42 @@ import { useServices } from '../context'
 import { focusShown, keepFocus, pages, useKeymap } from '../keymap'
 import { TEXT, shown } from '../matrix'
 import { useStops } from '../regions'
-import { Events, LINE, NO_READERS_BY_EVENT, type ThreadOpened, moveLine, overlaid, rows } from './Room'
+import { Events, LINE, NO_READERS_BY_EVENT, type ThreadOpened, moveLine, overlaid, rows, useInitialTimelinePosition } from './Room'
 import { Composer, type Mode, useMode } from './RoomComposer'
 import { revealLine } from './RoomEvent'
 import styles from './Room.module.css'
 import { SidePanel } from './SidePanel'
 
+export function focusThreadTarget(root: RoomEventId, focus: ThreadOpened['focus']) {
+  if (focus === 'box') {
+    const box = document.getElementById('thread-box')
+    if (box) focusShown(box)
+  } else {
+    const line = document.getElementById(`thread-event-${focus === 'first' ? root : focus}`)
+    if (line) {
+      if (focus !== 'first') revealLine(line)
+      line.focus()
+    }
+  }
+}
+
 export function ThreadPanel(props: {
   room: Room
-  opened: ThreadOpened
+  root: RoomEventId
+  focus: ThreadOpened['focus'] | null
   me: string
   close: () => void
   openMember: (user: string) => void
 }) {
-  const { room, me } = props
+  const { room, me, root, focus } = props
   const { matrix } = useServices()
-  const { opened } = props
-  const { root } = opened
   const thread = matrix.thread(room.id, root)
   const state = thread.state.value
   const sends = matrix.timeline(room.id).outgoing.value
   const composer = useRef<HTMLTextAreaElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const listed = useRef<HTMLOListElement>(null)
+  useInitialTimelinePosition(listed)
   const at = useMemo(() => ({ room: room.id, thread: root }), [room.id, root])
   const [mode, setMode] = useMode(at)
   const events = useMemo(() => (state ? [state.root, ...state.replies] : []), [state])
@@ -49,22 +62,12 @@ export function ThreadPanel(props: {
     setMode(next)
     composer.current?.focus()
   }
-  // Opened, again too, what it was opened for has the focus, once there
-  // is any of it; after its box takes it, shown.
-  const loaded = state !== null
+  const boxShown = room.membership === 'joined' && rootId !== null && matrix.drafts.drafts.value !== null
+  // On a fresh entry, focus the line once loaded or the box once shown.
+  const ready = focus === 'box' ? boxShown : state !== null
   useLayoutEffect(() => {
-    if (!loaded) return
-    if (opened.focus === 'first') listed.current!.querySelector<HTMLElement>('[data-event]')!.focus()
-    else if (opened.focus === 'box') {
-      if (composer.current) focusShown(composer.current)
-    } else {
-      const line = listed.current!.querySelector<HTMLElement>(`[data-event="${opened.focus}"]`)
-      if (line) {
-        revealLine(line)
-        line.focus()
-      }
-    }
-  }, [loaded, opened])
+    if (ready && focus !== null) focusThreadTarget(root, focus)
+  }, [ready, root, focus])
   // Its messages are one Tab stop: the line the focus was on, or else
   // the latest.
   useStops(
@@ -136,7 +139,7 @@ export function ThreadPanel(props: {
           />
         </ol>
       </div>
-      {room.membership === 'joined' && rootId !== null && matrix.drafts.drafts.value !== null && (
+      {boxShown && (
         <Composer
           room={room}
           at={at}

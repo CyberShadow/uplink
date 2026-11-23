@@ -13,7 +13,8 @@ import { parse } from '../commands'
 import { diff, movePosition } from '../compose/splice'
 import { useServices } from '../context'
 import { byShortcode } from '../emoji'
-import { type Actions, focusShown, keepFocus, useKeymap } from '../keymap'
+import { defaultFocus } from '../historyFocus'
+import { type Actions, keepFocus, useKeymap } from '../keymap'
 import { displayName, senderColor, shown, text as message } from '../matrix'
 import { completing, type Suggestion, Suggestions, useEmoji, useSuggestions } from './Autocomplete'
 import { rest } from '../rest'
@@ -118,9 +119,9 @@ export function Composer(props: {
   // `:code:` typed whole becomes its emoji, as in Element.
   const emoji = useEmoji(value.includes(':'))
 
-  // A room's box, or a thread's, has the focus once it shows: typing is
-  // what one does there. Esc leaves it, to the shortcuts.
-  useLayoutEffect(() => focusShown(props.textarea.current!), [props.textarea])
+  // A box takes focus when the view is first shown. If the box arrives
+  // later, it takes focus only where it rests.
+  useLayoutEffect(() => defaultFocus(props.textarea.current!), [props.textarea])
   const editingId = editing?.id ?? null
   useEffect(() => {
     if (editingId === null) return
@@ -383,7 +384,7 @@ export function Composer(props: {
         )}
         <textarea
           ref={props.textarea}
-          // What the history gives the focus back to (`restoreFocus`).
+          // What the history gives the focus back to (`useEntryFocus`).
           id={thread === null ? 'message-box' : 'thread-box'}
           aria-label={thread !== null ? 'Reply in thread' : `Message ${room.name}`}
           placeholder={editing ? 'Edit your message' : thread !== null ? 'Reply in thread' : `Message ${room.name}`}

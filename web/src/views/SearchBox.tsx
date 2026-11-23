@@ -3,8 +3,9 @@ import { useLocation } from 'preact-iso'
 import { useRegion } from '../regions'
 import { rest } from '../rest'
 import { useServices } from '../context'
+import { matchRoomRoute } from '../roomRoutes'
 import { searchPath } from './App'
-import { roomSearchPath } from './Room'
+import { searchRoom } from './Room'
 import styles from './App.module.css'
 
 /** The box at the top: it searches the room on show, or else everything:
@@ -12,9 +13,11 @@ import styles from './App.module.css'
 export function SearchBox() {
   const { route, path } = useLocation()
   const { matrix } = useServices()
-  const roomId = path.match(/^\/rooms\/(\d+)/)?.[1]
-  const room = roomId === undefined ? undefined : matrix.rooms.value?.find((r) => String(r.id) === roomId)
-  const shown = path.match(room ? /^\/rooms\/\d+\/search\/([^/]+)/ : /^\/search\/([^/]+)/)?.[1]
+  const params = matchRoomRoute(path)?.params
+  const roomId = params?.room
+  const room = matrix.rooms.value?.find((r) => String(r.id) === roomId)
+  const match = path.match(/^\/search\/([^/]+)/)
+  const shown = room ? params!.words : match && decodeURIComponent(match[1])
   const label = room ? `Search ${room.name}` : 'Search'
   const form = useRef<HTMLFormElement>(null)
   useRegion('search', form, () => form.current!.querySelector('input')!.focus())
@@ -27,7 +30,8 @@ export function SearchBox() {
         event.preventDefault()
         const input = event.currentTarget.elements.namedItem('q') as HTMLInputElement
         const query = input.value.trim()
-        if (query) route(room ? roomSearchPath(room.id, query) : searchPath(query))
+        if (query && room) searchRoom(route, room.id, query, params!)
+        else if (query) route(searchPath(query))
         rest()
       }}
     >
@@ -38,7 +42,7 @@ export function SearchBox() {
         aria-label={label}
         // Keyed on the route, so the box shows the query on show.
         key={`${roomId}:${shown}`}
-        defaultValue={shown ? decodeURIComponent(shown) : ''}
+        defaultValue={shown ?? ''}
         onKeyDown={(event) => {
           if (event.key === 'Escape') rest()
         }}

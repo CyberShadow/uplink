@@ -44,7 +44,7 @@ import { Icon } from './Icon'
 import { MenuButton, type MenuItem } from './Menu'
 import { ReactionPicker } from './ReactionPicker'
 import { fileSize } from './size'
-import { roomPath } from './Room'
+import { RoomPanelLink, roomMemberPath, roomPath, roomThreadPath } from './Room'
 import styles from './Room.module.css'
 import overlay from './Overlay.module.css'
 import { Backdrop } from './Backdrop'
@@ -255,7 +255,7 @@ export function EventRow(
           />
         )}
         {(event.thread !== null || drafted) && props.openThread !== null && (
-          <ThreadSummaryButton room={room} summary={event.thread} drafted={drafted} open={props.openThread} />
+          <ThreadSummaryLink room={room} root={event.id} summary={event.thread} drafted={drafted} open={props.openThread} />
         )}
         {source && <pre class={styles.raw}>{pretty(event.raw)}</pre>}
       </div>
@@ -329,13 +329,13 @@ function stateArrow(event: RoomEvent): string {
 function Sender(props: { room: Room; user: string; name: string | null; emote: boolean; open: () => void }) {
   const name = displayName(props.user, props.name)
   return (
-    <button type="button" class={styles.sender} title={props.user} onClick={props.open}>
+    <RoomPanelLink href={roomMemberPath(props.room.id, props.user)} class={styles.sender} title={props.user} go={props.open}>
       <MemberAvatar room={props.room} user={props.user} name={name} />
       {/* An emote is `* Name does`, as IRC shows it. */}
       <span class={styles.name} style={{ color: senderColor(props.user) }}>
         {props.emote ? '*' : name}
       </span>
-    </button>
+    </RoomPanelLink>
   )
 }
 
@@ -785,12 +785,18 @@ function ReplyPreview(props: { replied: RepliedEvent }) {
 
 /** Under a thread's root, as Element's: how many replies, and the
  * latest (`summary`, if it has any); and whether its box is written in. */
-function ThreadSummaryButton(props: { room: Room; summary: ThreadSummary | null; drafted: boolean; open: () => void }) {
+function ThreadSummaryLink(props: {
+  room: Room
+  root: RoomEventId
+  summary: ThreadSummary | null
+  drafted: boolean
+  open: () => void
+}) {
   const { summary } = props
   const latest = summary?.latest
   const name = latest && displayName(latest.sender, latest.sender_name)
   return (
-    <button type="button" class={styles.threadSummary} onMouseDown={keepFocus} onClick={props.open}>
+    <RoomPanelLink href={roomThreadPath(props.room.id, props.root)} class={styles.threadSummary} onMouseDown={keepFocus} go={props.open}>
       <Icon name="messages-square" />
       {summary && <span class={styles.threadCount}>{summary.replies === 1 ? '1 reply' : `${summary.replies} replies`}</span>}
       {props.drafted && (
@@ -806,7 +812,7 @@ function ThreadSummaryButton(props: { room: Room; summary: ThreadSummary | null;
           <span class={styles.quoted}>{latest.redacted ? 'Message deleted' : (latest.body ?? latest.kind)}</span>
         </>
       )}
-    </button>
+    </RoomPanelLink>
   )
 }
 

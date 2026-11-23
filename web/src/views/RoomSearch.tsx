@@ -13,7 +13,13 @@ import styles from './Room.module.css'
 import { SidePanel } from './SidePanel'
 
 /** Keyed on `words`. */
-export function RoomSearch(props: { room: Room; words: string; close: () => void; open: (event: RoomEvent) => void }) {
+export function RoomSearch(props: {
+  room: Room
+  words: string
+  close: () => void
+  escape: () => void
+  open: (event: RoomEvent, coversRoom: boolean) => void
+}) {
   const { room, words } = props
   const { matrix } = useServices()
   // The search shown: its words, what was found, and whether there is more.
@@ -44,7 +50,7 @@ export function RoomSearch(props: { room: Room; words: string; close: () => void
   const stored = storedHistory(room)
 
   return (
-    <SidePanel class={styles.thread} label="Search" title="Search messages" stops="button" back={null} close={props.close}>
+    <SidePanel class={styles.thread} label="Search" title="Search messages" stops="button" back={null} close={props.close} up={props.escape}>
       {error !== null && (
         <p class={styles.error} role="alert">
           {error}
@@ -55,7 +61,15 @@ export function RoomSearch(props: { room: Room; words: string; close: () => void
           {found.events.length === 0 && <li class={`${styles.muted} ${styles.searchLine}`}>No messages found.</li>}
           {found.events.map((event) => (
             <li key={event.id}>
-              <button type="button" class={styles.result} onMouseDown={keepFocus} onClick={() => props.open(event)}>
+              <button
+                type="button"
+                class={styles.result}
+                onMouseDown={keepFocus}
+                onClick={({ currentTarget }) => {
+                  const panel = currentTarget.closest('aside')!
+                  props.open(event, getComputedStyle(panel).position === 'absolute')
+                }}
+              >
                 <span>
                   <span style={{ color: senderColor(event.sender) }}>
                     {displayName(event.sender, event.sender_name)}

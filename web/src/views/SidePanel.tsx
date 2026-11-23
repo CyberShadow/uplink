@@ -23,7 +23,7 @@ export function SidePanel(props: {
   back: { label: string; go: () => void } | null
   /** Buttons of its header, before its close button. */
   actions?: ComponentChildren
-  /** What Esc does from within, if not to close it: once. */
+  /** What Esc does instead of closing for the timeline (once, for unread). */
   up?: (() => void) | null
   close: () => void
   children: ComponentChildren

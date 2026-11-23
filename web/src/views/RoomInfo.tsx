@@ -8,6 +8,7 @@ import type { MemberAction, MemberInfo, Room, RoomPowers } from '../generated/pr
 import { useServices } from '../context'
 import { MEMBER_ACTIONS, displayName, roomLink, senderColor } from '../matrix'
 import styles from './RoomInfo.module.css'
+import { RoomPanelLink, roomMemberPath } from './Room'
 import { MemberAvatar } from './RoomEvent'
 import { useOpenJoined } from './RoomStarter'
 import { CONTROLS, SidePanel } from './SidePanel'
@@ -199,7 +200,7 @@ function Member(props: { room: Room; member: MemberInfo; open: () => void }) {
   const roleName = role(member)
   return (
     <li class={styles.member} aria-label={name}>
-      <button type="button" class={styles.line} onClick={props.open} title={`${name}'s profile`}>
+      <RoomPanelLink href={roomMemberPath(room.id, member.user, true)} class={styles.line} go={props.open} title={`${name}'s profile`}>
         <MemberAvatar room={room} user={member.user} name={name} class={styles.avatar} />
         <span class={styles.who}>
           <span class={styles.name} style={{ color: senderColor(member.user) }}>
@@ -208,7 +209,7 @@ function Member(props: { room: Room; member: MemberInfo; open: () => void }) {
           <span class={styles.user}>{member.user}</span>
         </span>
         {roleName !== null && <span class={styles.role}>{roleName}</span>}
-      </button>
+      </RoomPanelLink>
     </li>
   )
 }

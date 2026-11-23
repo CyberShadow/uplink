@@ -188,7 +188,8 @@
   font-weight: 600;
 }
 
-button.sender {
+a.sender {
+  text-decoration: none;
   padding: 0;
   border: none;
   background: none;
@@ -199,7 +200,7 @@ button.sender {
   cursor: pointer;
 }
 
-button.sender:hover .name {
+a.sender:hover .name {
   text-decoration: underline;
 }
 
@@ -482,6 +483,8 @@ button.sender:hover .name {
 
 /* Under a thread's root: its replies, and the latest. */
 .threadSummary {
+  width: fit-content;
+  text-decoration: none;
   display: flex;
   align-items: center;
   gap: 6px;
