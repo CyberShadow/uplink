@@ -351,6 +351,10 @@
     align-self: start;
   }
 
+  .row > .unused {
+    display: none;
+  }
+
   .row > .kind {
     grid-area: star;
     justify-self: end;

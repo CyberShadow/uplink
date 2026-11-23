@@ -67,7 +67,7 @@ export function Drafts() {
           <span class={styles.summary}>
             <span class={styles.subject}>{draft.content.subject || '(no subject)'}</span>
           </span>
-          <span />
+          <span class={styles.clip} />
           <time class={styles.date} dateTime={new Date(draft.updated_at).toISOString()}>
             {dateTime(draft.updated_at)}
           </time>
@@ -387,8 +387,8 @@ function MailRows(props: {
 function Unused() {
   return (
     <>
-      <span />
-      <span />
+      <span class={styles.unused} />
+      <span class={styles.unused} />
     </>
   )
 }
