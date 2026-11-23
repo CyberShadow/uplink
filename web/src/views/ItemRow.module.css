@@ -74,4 +74,10 @@
   .detail {
     grid-column: 2 / -1;
   }
+
+  /* Beside the title, on the first line, as the Inbox's rows have it. */
+  .when {
+    grid-area: 1 / 3;
+    justify-self: end;
+  }
 }
