@@ -669,7 +669,7 @@ function OtherRow(props: {
       />
       <span class={styles.kind}>{parts.icon}</span>
       <span class={styles.from}>{parts.title}</span>
-      <span class={styles.summary}>
+      <span class={styles.detail}>
         <span class={styles.text}>
           <span class={styles.subject}>{parts.detail}</span>
         </span>

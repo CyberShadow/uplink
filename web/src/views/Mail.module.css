@@ -164,21 +164,24 @@
 }
 
 .from,
-.summary .text {
+.summary .text,
+.detail .text {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 /* The subject and snippet, then how many are unread at the end: apart
    from the count after the senders, which is of all. */
-.summary {
+.summary,
+.detail {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
 
-.summary .text {
+.summary .text,
+.detail .text {
   flex: 1;
   min-width: 0;
 }
@@ -366,6 +369,10 @@
   .row .summary,
   .row .summary .text {
     display: contents;
+  }
+
+  .row .detail {
+    grid-area: subject;
   }
 
   .row .badge {
