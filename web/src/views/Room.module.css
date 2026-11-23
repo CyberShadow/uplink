@@ -1,4 +1,5 @@
 .split {
+  position: relative;
   display: flex;
   flex: 1;
   min-width: 0;
@@ -599,6 +600,17 @@ button.sender:hover .name {
   min-height: 0;
   border-left: 1px solid var(--line);
   --name-width: 100px;
+}
+
+@media (max-width: 720px) {
+  .thread {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    width: auto;
+    border-left: none;
+    background: var(--bg);
+  }
 }
 
 .thread > header {

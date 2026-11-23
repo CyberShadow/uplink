@@ -9,6 +9,17 @@
   border-left: 1px solid var(--line);
 }
 
+@media (max-width: 720px) {
+  .panel {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    width: auto;
+    border-left: none;
+    background: var(--bg);
+  }
+}
+
 .header {
   display: flex;
   align-items: center;
