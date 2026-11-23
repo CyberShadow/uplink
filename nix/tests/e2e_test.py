@@ -139,6 +139,9 @@ with subtest("home lists to-dos, rooms and mail in the buckets they first match"
     listed = "\n".join(result["Urgent"] + result["Important"] + result["Unread"] + result["Unsorted"])
     assert "Deploy window" in listed and "Quarterly report" in listed, result
 
+with subtest("on a phone, home's rows have their dates beside their titles"):
+    assert ui("home_mobile")["dated"] > 0
+
 with subtest("the history lists the user's ops, and undoes any of them"):
     result = ui("history")
     assert "Added 'Book the train'" in result["descriptions"], result

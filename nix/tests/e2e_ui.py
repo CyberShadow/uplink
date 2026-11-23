@@ -337,6 +337,35 @@ def home(page):
     }
 
 
+def home_mobile(page):
+    """Home's rows on a phone: the date is on the first line, beside the
+    title, and what the row says, with its counts, is on the second."""
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(os.environ["UPLINK_URL"] + "/")
+    region = page.get_by_role("region", name="Home")
+    rows = region.get_by_role("option")
+    expect(rows).not_to_have_count(0)
+    page.screenshot(path=f"{SHOTS}/home-mobile.png")
+
+    def center(row, selector):
+        box = row.locator(selector).first.bounding_box()
+        return box["y"] + box["height"] / 2
+
+    dated = 0
+    for row in rows.all():
+        title = center(row, "[class*=title]")
+        detail = center(row, "[class*=detail]")
+        assert detail > title + 5, (row.inner_text(), title, detail)
+        when = row.locator("[class*=when]").first
+        if when.inner_text() == "":
+            continue
+        dated += 1
+        assert abs(center(row, "[class*=when]") - title) < 3, (row.inner_text(), title, center(row, "[class*=when]"))
+        assert when.bounding_box()["x"] > row.locator("[class*=title]").first.bounding_box()["x"]
+    assert dated > 0
+    return {"dated": dated}
+
+
 def hostile(page):
     """Opens the hostile mail, shows its remote images, and follows its
     link: what it runs, where it navigates, and what is requested, as
@@ -595,7 +624,7 @@ def room_keys(page):
 
 STEPS = {
     f.__name__: f
-    for f in [read, archive, undo, label, search, reply, matrix, todos, home, history, trash, attachment, tabs, room_draft, hostile, hostile_matrix, room_history, room_keys]
+    for f in [read, archive, undo, label, search, reply, matrix, todos, home, home_mobile, history, trash, attachment, tabs, room_draft, hostile, hostile_matrix, room_history, room_keys]
 }
 
 step = STEPS[sys.argv[1]]
