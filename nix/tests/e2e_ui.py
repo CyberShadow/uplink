@@ -150,12 +150,12 @@ def matrix(page):
     # Shown in the room, it has no notice: the join's stays.
     expect(timeline.get_by_text("Hello from uplink")).to_have_count(1)
     expect(page.get_by_role("status")).to_contain_text("Joined 'Planning'")
-    # Sent, and synced back: no longer pending, but in the timeline.
-    expect(timeline.locator("[class*=pending]")).to_have_count(0, timeout=15000)
+    # Only the synced event has the line's menu and reactions.
+    line = timeline.get_by_role("listitem").filter(has_text="Hello from uplink").and_(timeline.locator("[data-event]"))
+    expect(line).to_have_count(1, timeout=15000)
     expect(timeline.get_by_text("Hello from uplink")).to_have_count(1)
     # The latest message's menu and reactions, at the timeline's bottom,
     # open above it, not cut off by the timeline.
-    line = timeline.get_by_role("listitem").filter(has_text="Hello from uplink")
     scroller = timeline.locator("xpath=..")
 
     def shown_whole(popover):
