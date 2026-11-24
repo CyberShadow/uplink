@@ -588,7 +588,7 @@ export class Timeline {
   /** Loads the events after those loaded, or the latest, and the sends,
    * which follow them. */
   private loader(): Loader {
-    return new Loader(async () => {
+    const loader: Loader = new Loader(async () => {
       // Page by page, until one reaches the end, with the sends.
       for (;;) {
         const events = this.events.value
@@ -599,7 +599,15 @@ export class Timeline {
           page: last ? { type: 'after', event: last.id } : { type: 'latest' },
           limit: TIMELINE_PAGE,
         })
-        if (!response || this.events.value !== events) return
+        if (!response) return
+        // The events were replaced meanwhile: after a reset, what was
+        // loaded is void; else (some loaded again as they changed, as a
+        // thread's root is by a reply) it is loaded again after them, as
+        // nothing else would load the sends this load was for.
+        if (this.events.value !== events) {
+          if (this.newer !== loader) return
+          continue
+        }
         // At once: a send synced back shows as one or the other.
         batch(() => {
           if (!last) this.moreBefore.value = response.more_before
@@ -610,6 +618,7 @@ export class Timeline {
         if (response.sends) return
       }
     })
+    return loader
   }
 
   /** Loads earlier pages until the event at `pos` is loaded, if it is

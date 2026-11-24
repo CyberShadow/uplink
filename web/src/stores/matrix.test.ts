@@ -152,4 +152,23 @@ describe('MatrixStore', () => {
     expect(new Set(shown)).toEqual(new Set([1]))
     expect(client.matrix.timeline(room.id).events.value![0].sender).toBe(ME)
   })
+
+  it('shows a send synced back though events loaded were loaded again meanwhile', async () => {
+    const room = server.addRoom('Lounge')
+    const root = server.receive(room.id, { body: 'root' })
+    const timeline = client.matrix.timeline(room.id)
+    const sends = () => timeline.sends.value
+    await vi.waitFor(() => expect(sends()).toEqual([]))
+    client.matrix.send(room.id, text('reply', { thread: root.event_id }))
+    await vi.waitFor(() => expect(sends()).toHaveLength(1))
+    // A reply synced back changes its thread's root, loaded again before
+    // the load the send's reconciling asked for is answered, which
+    // finds the events replaced.
+    server.meanwhile = () => {
+      timeline.events.value = timeline.events.value!.map((e) => ({ ...e }))
+    }
+    server.echo(server.matrixSends[0].id)
+    await vi.waitFor(() => expect(bodies(room.id)).toEqual(['root', 'reply']))
+    await vi.waitFor(() => expect(timeline.outgoing.value).toEqual([]))
+  })
 })
