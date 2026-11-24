@@ -5585,7 +5585,7 @@ flake is the source of truth.
 | `frontend-build`       | `tsc` + `vite build` (the SPA the binary embeds)              |
 | `integration-gmail`    | NixOS VM test: uplink service + Gmail emulator                |
 | `integration-m365`     | NixOS VM test: uplink service + Graph fake                    |
-| `e2e`                  | NixOS VM test: the web UI in Chromium (Playwright), keyboard-driven, against uplink + Gmail emulator + Conduit; screenshots in its output |
+| `e2e`                  | NixOS VM test: the web UI in Chromium (Playwright), keyboard-driven, against uplink + Gmail emulator + Conduit, with every view checked at phone widths for sideways scrolling, spilled, cut or overlapping text, named-grid placement, consistent rows and 24 px targets; screenshots in its output |
 
 **Unit / property tests**
 

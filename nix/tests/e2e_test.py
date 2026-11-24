@@ -344,4 +344,37 @@ with subtest("a room is moved through by the keyboard alone: its regions, a thre
     for browser in ["chromium", "firefox"]:
         ui(f"room_keys {browser}")
 
-machine.copy_from_vm("/tmp/screenshots", "")
+with subtest("every view fits a phone at 320 and 390 pixels"):
+    matrix(bob, "PUT", f"/rooms/{room}/send/m.room.message/layout-quarterly", {
+        "msgtype": "m.text",
+        "body": "quarterly planning for Alice",
+        "m.mentions": {"user_ids": ["@alice:localhost"]},
+    })
+    eventually(
+        "the quarterly message and its mention to be synced",
+        lambda: machine.succeed(
+            f"sqlite3 {STATE}/db/uplink.sqlite \"SELECT count(*) FROM matrix_event WHERE body = 'quarterly planning for Alice'\""
+        ).strip() == "1",
+        timeout=60,
+    )
+    try:
+        result = ui("layout")
+    finally:
+        machine.copy_from_vm("/tmp/screenshots", "")
+
+    print(json.dumps(result, ensure_ascii=False))
+    assert not result["violations"], "\n" + "\n".join(result["reports"])
+    coverage = {
+        "Home", "drawer", "Inbox", "conversation", "mixed search", "room", "room search",
+        "thread", "room info", "member", "To-dos", "History", "Drafts", "compose",
+        "Calendar day", "Calendar week", "Security", "Search help", "Help dialog", "not-found",
+    }
+    for width in (320, 390):
+        scenes = [sample for sample in result["scenes"] if sample["width"] == width]
+        witnessed = {label for sample in scenes for label in sample["witnesses"]}
+        assert coverage <= witnessed, (width, sorted(coverage - witnessed), scenes)
+    assert any(size >= 2 for size in result["cohorts"]), result["cohorts"]
+    assert all(result["counts"][key] > 0 for key in ("I1a", "I1b", "I1c", "I2", "I3", "I4", "I5", "I6")), result["counts"]
+    assert {sample["width"] for sample in result["badges"]} == {320, 390}, result["badges"]
+    assert all(sample["mail"] and sample["planning"] for sample in result["badges"]), result["badges"]
+    assert not result["pageerror"], result["pageerror"]

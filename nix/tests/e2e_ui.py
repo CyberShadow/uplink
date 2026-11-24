@@ -3,7 +3,7 @@
 
   uplink-ui STEP [BROWSER]
 
-App steps start from the Inbox. Each step prints a JSON summary, and the
+Most app steps start from the Inbox. Each step prints a JSON summary, and the
 test script checks the Gmail side between app steps. Screenshots go to
 /tmp/screenshots.
 """
@@ -14,7 +14,8 @@ import os
 import re
 import sys
 from collections import Counter
-from urllib.parse import unquote
+from time import monotonic
+from urllib.parse import unquote, urlsplit
 
 from playwright.sync_api import Error, expect, sync_playwright
 
@@ -36,10 +37,29 @@ def layout_line(width, scene, invariant, element, detail, screenshot):
     return f"{width}px {scene}: {invariant} {element} — {detail} ({screenshot})"
 
 
+def layout_frame(page):
+    return page.evaluate_handle("""() => {
+      const element = document.querySelector('[data-layout-violation="first"]');
+      const positions = [];
+      for (let parent = element?.parentElement; parent; parent = parent.parentElement) {
+        positions.push([parent, parent.scrollLeft, parent.scrollTop]);
+      }
+      element?.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
+      return positions;
+    }""")
+
+
 def layout_screenshot(page, scene, width):
     filename = f"layout-{scene}-{width}.png"
-    page.add_style_tag(content="[data-layout-violation] { outline: 2px solid magenta !important; }")
-    page.screenshot(path=f"{SHOTS}/{filename}", full_page=True)
+    positions = layout_frame(page)
+    try:
+        page.screenshot(
+            path=f"{SHOTS}/{filename}",
+            style="[data-layout-violation] { outline: 2px solid magenta !important; outline-offset: -2px !important; }",
+        )
+    finally:
+        positions.evaluate("positions => positions.forEach(([el, left, top]) => el.scrollTo({left, top, behavior: 'instant'}))")
+        positions.dispose()
     return f"screenshots/{filename}"
 
 
@@ -362,7 +382,7 @@ def layout_fixture(page):
         for (invariant, label, kind), count in (expected - actual).items():
             failures.append(layout_line(width, scene, invariant, label,
                                         f"missing {count} expected report(s), kind={kind!r}", screenshot))
-    return {"failures": failures}
+    return {"failures": failures + layout_gate_fixtures(page, probe)}
 
 
 def read(page):
@@ -957,9 +977,372 @@ def room_keys(page):
     return {}
 
 
+PHONE = {"width": 390, "height": 844}
+NARROW_PHONE = {"width": 320, "height": 568}
+
+
+def layout_visible(page, probe, locator):
+    handles = locator.element_handles()
+    try:
+        return any(page.evaluate(probe, {"witnesses": handles}))
+    finally:
+        for handle in handles:
+            handle.dispose()
+
+
+def require_layout_visible(page, probe, locator, message):
+    locator.first.wait_for(state="attached")
+    assert layout_visible(page, probe, locator), message
+
+
+def settle_layout(page, probe):
+    if re.match(r"^/rooms/[^/]+(?:/|$)", urlsplit(page.url).path):
+        timeline = page.get_by_role("list", name="Timeline", exact=True)
+        require_layout_visible(page, probe, timeline.locator("[data-event]"),
+                               "the seeded room timeline must be visible before probing")
+    page.wait_for_function("""async () => {
+      await document.fonts.ready;
+      const loading = () => [...document.body.querySelectorAll('*')].some(el => {
+        const ownText = [...el.childNodes]
+          .filter(node => node.nodeType === Node.TEXT_NODE)
+          .map(node => node.data).join('').trim();
+        return ownText === 'Loading…' || ownText === 'Connecting…';
+      });
+      if (loading()) return false;
+      return await new Promise(resolve => {
+        let dirty = false;
+        const observer = new MutationObserver(() => { dirty = true; });
+        observer.observe(document.body, {
+          subtree: true, childList: true, characterData: true, attributes: true,
+        });
+        setTimeout(() => {
+          observer.disconnect();
+          resolve(!dirty && !loading());
+        }, 300);
+      });
+    }""", timeout=10000)
+
+
+def layout_witnesses(page):
+    main = page.get_by_role("main")
+    calendar = main.get_by_role("region", name="Calendar")
+    times = calendar.locator("[class*=week] [class*=hours]")
+    messages = main.get_by_role("listbox", name="Messages").get_by_role("option")
+    return [
+        ("Home", r"home", main.get_by_role("region", name="Home").get_by_role("option").first),
+        ("drawer", r"home-drawer", page.get_by_role("navigation").locator('a[href^="/rooms/"]').first),
+        ("Inbox", r"/(?:inbox|mail/[^/]+/INBOX)", messages),
+        ("conversation", r"/(?:inbox/[^/]+|mail/[^/]+/[^/]+/[^/]+|all/[^/]+/[^/]+|search/[^/]+/[^/]+|message/[^/]+)",
+         main.get_by_role("list", name="Conversation").get_by_role("listitem").first),
+        ("mixed search", r"mixed-search", messages),
+        ("room", r"/rooms/[^/]+", main.get_by_role("list", name="Timeline").locator("[data-event]")),
+        ("room search", r"room-search", main.get_by_role("complementary", name="Search").get_by_role("list", name="Results").get_by_role("button").first),
+        ("thread", r"/rooms/[^/]+/threads/[^/]+(?:/at/[^/]+)?", main.get_by_role("complementary", name="Thread").get_by_role("list", name="Thread messages").locator("[data-event]")),
+        ("room info", r"/rooms/[^/]+/info", main.get_by_role("complementary", name="Room info").get_by_role("listitem").first),
+        ("member", r"/rooms/[^/]+/(?:info/)?members/[^/]+", main.get_by_role("complementary", name="Member").get_by_role("heading", level=3)),
+        ("To-dos", r"/todos", main.get_by_role("listbox", name="To-do list").get_by_role("option").first),
+        ("History", r"/history", main.get_by_role("listbox", name="History").get_by_role("option").first),
+        ("Drafts", r"/drafts", main.get_by_role("list", name="Drafts").get_by_role("listitem").first),
+        ("compose", r"compose", main.get_by_role("form", name="Compose").get_by_label("Subject")),
+        ("Calendar day", r"/calendar(?:/day/[^/]+)?", times.first),
+        ("Calendar week", r"/calendar/week/[^/]+", times.nth(6)),
+        ("Security", r"/matrix/[^/]+/security", main.get_by_role("region", name="This device").locator("dd code")),
+        ("Search help", r"/help/search", main.get_by_role("article", name="Search help").get_by_role("table").get_by_role("cell").first),
+        ("Help dialog", r"help-dialog", page.get_by_role("dialog", name="Keyboard shortcuts").get_by_role("table").get_by_role("cell").first),
+        ("not-found", r"not-found", main.get_by_text("Nothing is here.", exact=False)),
+    ]
+
+
+def layout_search_rows(page):
+    rows = page.get_by_role("listbox", name="Messages").get_by_role("option")
+    mail = rows.filter(has=page.get_by_role("button", name="Star", exact=True))
+    mention = page.locator('[title="Mentioning you"]').filter(has_text=re.compile(r"^@1$"))
+    planning = rows.filter(has_text="Planning").filter(has=mention)
+    return mail, planning, planning.locator(mention), planning.locator('[title$=" unread"]')
+
+
+def layout_gate_fixtures(page, probe):
+    failures = []
+    page.set_content("""<!doctype html><main>
+      <section aria-label="Calendar">
+        <nav><a href="#" aria-current="page">Day</a><a href="#">Week</a></nav>
+      </section>
+      <h1>Security of @alice:localhost</h1>
+      <div role="listbox" aria-label="Messages">
+        <div role="option"><button>Star</button>Quarterly report</div>
+        <div role="option">Planning <span title="Mentioning you" style="visibility:hidden">@1</span>
+          <span title="1 unread">1</span>
+        </div>
+      </div>
+      <p>Still Loading…</p>
+      <p>Connecting… to the next room</p>
+    </main>""")
+    settle_layout(page, probe)
+    witnesses = {name: locator for name, _, locator in layout_witnesses(page)}
+    for name in ("Calendar day", "Calendar week", "Security"):
+        if layout_visible(page, probe, witnesses[name]):
+            failures.append(f"fixture-chrome-only: {name} accepted without its body")
+    page.locator('section[aria-label="Calendar"]').evaluate(
+        """el => el.insertAdjacentHTML('beforeend', '<div class="week" style="opacity:0"><div class="hours">08:00</div></div>')"""
+    )
+    if layout_visible(page, probe, witnesses["Calendar day"]):
+        failures.append("fixture-transparent-calendar: transparent hours must fail the body witness")
+
+    mail, planning, mention, unread = layout_search_rows(page)
+    if not layout_visible(page, probe, mail) or not layout_visible(page, probe, unread) or layout_visible(page, probe, mention):
+        failures.append("fixture-hidden-mention: only the mail and unread badge should be visible")
+    mention.evaluate("el => el.style.visibility = 'visible'")
+    if not layout_visible(page, probe, mention):
+        failures.append("fixture-visible-mention: the Planning mention should be visible")
+    for style in ("opacity: 0", "width: 90px; white-space: nowrap; overflow: hidden; display: flex"):
+        planning.evaluate("(row, style) => row.setAttribute('style', style)", style)
+        mention.evaluate("el => el.style.marginLeft = '120px'")
+        for badge in (mention, unread):
+            try:
+                require_layout_visible(page, probe, badge, "Planning badge must be visible")
+            except AssertionError:
+                continue
+            failures.append(f"fixture-invisible-badge: {style} should fail the Planning badge guard")
+
+    for name, item in (("ordinary", "<span>Unplaced</span>"),
+                       ("boxless", '<span style="display:contents">Unplaced</span>')):
+        page.set_content(f"""<!doctype html><main style="height:150px;overflow:auto">
+          <div style="height:600px"></div>
+          <div style="display:grid;grid-template-areas:'named'">{item}</div>
+        </main>""")
+        sample = page.evaluate(probe, {"outline": True})
+        if [v["invariant"] for v in sample["violations"]] != ["I3"]:
+            failures.append(f"fixture-offscreen-{name}: expected one I3 violation")
+            continue
+        marker = page.locator('[data-layout-violation="first"]')
+        before = marker.bounding_box()
+        if not layout_visible(page, probe, marker):
+            failures.append(f"fixture-offscreen-{name}: a scrollable witness must pass before scrolling")
+        positions = layout_frame(page)
+        after = marker.bounding_box()
+        positions.dispose()
+        if before is None or after is None or before["y"] < 150 or after["y"] >= 150:
+            failures.append(f"fixture-offscreen-{name}: the outlined item should scroll into the main viewport")
+    page.set_content("""<!doctype html><main><aside aria-label="Thread">
+      <ol aria-label="Thread messages" style="padding:8px"></ol>
+    </aside></main>""")
+    thread = {name: locator for name, _, locator in layout_witnesses(page)}["thread"]
+    if layout_visible(page, probe, thread):
+        failures.append("fixture-empty-thread: an empty padded list must fail the thread witness")
+    page.get_by_role("list", name="Thread messages").evaluate(
+        """el => el.insertAdjacentHTML('beforeend', '<li data-event="1">Reply</li>')"""
+    )
+    if not layout_visible(page, probe, thread):
+        failures.append("fixture-populated-thread: a rendered event must pass the thread witness")
+
+    page.route("https://layout.test/", lambda route: route.fulfill(
+        content_type="text/html", body='<!doctype html><nav><a href="/history">History</a></nav>'
+    ))
+    page.goto("https://layout.test/")
+    before = page.locator('nav a[href^="/rooms/"]').count()
+    page.evaluate("""() => setTimeout(() => {
+      const nav = document.querySelector('nav');
+      for (const [index, name] of ['Planning', 'Keys', 'Archive'].entries()) {
+        nav.insertAdjacentHTML('beforeend', `<a href="/rooms/${index}"><span class="_name_">${name}</span></a>`);
+      }
+    }, 400)""")
+    navigation = layout_home_links(page)
+    if before or set(navigation["rooms"]) != {"Planning", "Keys", "Archive"} or not (
+        set(navigation["rooms"].values()) <= set(navigation["routes"])
+    ):
+        failures.append("fixture-room-discovery: late room links must be included in the starting routes")
+    return failures
+
+
+def layout_links(page, selector):
+    return page.locator(selector).evaluate_all("""links => links
+      .filter(a => a.origin === location.origin && !a.hasAttribute('download') && !a.pathname.startsWith('/api/'))
+      .map(a => ({
+        url: a.href,
+        room: a.matches('nav a[href^="/rooms/"]') ? a.querySelector(':scope > span[class*="_name_"]')?.textContent : null,
+      }))""")
+
+
+def layout_home_links(page):
+    # The shell can be quiet before the room list arrives. Read room names
+    # and starting routes together, once the seeded rooms are in the nav.
+    room_names = page.locator('nav a[href^="/rooms/"] > span[class*="_name_"]')
+    for name in ("Planning", "Keys", "Archive"):
+        room_names.filter(has_text=re.compile(f"^{name}$")).wait_for(state="attached")
+    links = layout_links(page, "header a[href], nav a[href]")
+    return {
+        "routes": [link["url"] for link in links],
+        "rooms": {link["room"]: link["url"] for link in links if link["room"]},
+    }
+
+
+def layout(page):
+    with open(os.environ["UPLINK_LAYOUT_JS"]) as source:
+        probe = source.read()
+    origin = os.environ["UPLINK_URL"].rstrip("/")
+    home_url = origin + "/"
+    seen = set()
+    scenes, violations, slow, badges = [], [], [], []
+    reports = []
+    counts = Counter()
+    cohorts = []
+    target_sizes = Counter()
+    started = monotonic()
+
+    witnesses = layout_witnesses(page)
+    main = page.get_by_role("main")
+
+    def capture(scene, start):
+        path = unquote(urlsplit(page.url).path)
+        slug = re.sub(r"[^a-z0-9]+", "-", scene.lower()).strip("-") or "home"
+        scene_index = len(scenes) // 2 + 1
+        for viewport in (PHONE, NARROW_PHONE):
+            width = viewport["width"]
+            if viewport is NARROW_PHONE:
+                page.set_viewport_size(viewport)
+                settle_layout(page, probe)
+            if scene == "mixed-search":
+                mail, planning, mention, unread = layout_search_rows(page)
+                for name, locator in (("mail row", mail), ("Planning mention", mention), ("Planning unread", unread)):
+                    require_layout_visible(page, probe, locator, f"{width}px mixed-search: {name} must be visible")
+                badges.append({"width": width, "mail": mail.count(), "planning": planning.count()})
+            witnessed = []
+            for label, pattern, locator in witnesses:
+                if re.fullmatch(pattern, scene):
+                    require_layout_visible(page, probe, locator,
+                                           f"{width}px {scene}: {label} must be visible before probing")
+                    witnessed.append(label)
+            sample = page.evaluate(probe, {"outline": True})
+            scenes.append({"scene": scene, "path": path, "width": width, "witnesses": witnessed})
+            cohorts.extend(sample["counts"].pop("cohorts"))
+            counts.update(sample["counts"])
+            for target in sample["targets"]:
+                target_sizes.update({
+                    "total": 1,
+                    "below40": int(not target["both40"]),
+                    "below44": int(not target["both44"]),
+                })
+            if sample["violations"]:
+                screenshot = layout_screenshot(page, f"{slug}-{scene_index}", width)
+                violations.extend({**v, "width": width, "scene": scene, "screenshot": screenshot}
+                                  for v in sample["violations"])
+                reports.extend(layout_line(width, scene, v["invariant"], v["element"], v["detail"], screenshot)
+                               for v in sample["violations"])
+                page.locator("[data-layout-violation]").evaluate_all(
+                    "items => items.forEach(el => el.removeAttribute('data-layout-violation'))"
+                )
+        page.set_viewport_size(PHONE)
+        slow.append({"scene": scene, "seconds": round(monotonic() - start, 2)})
+
+    def navigate(url):
+        start = monotonic()
+        page.goto(url)
+        settle_layout(page, probe)
+        return start
+
+    def capture_url(start, scene=None):
+        if scene is None and page.url in seen:
+            return
+        seen.add(page.url)
+        capture(scene or unquote(urlsplit(page.url).path), start)
+
+    def links(selector):
+        return [link["url"] for link in layout_links(page, selector)]
+
+    # Opening Planning marks its messages read. Probe its mixed row first.
+    capture_url(navigate(origin + "/search/quarterly"), "mixed-search")
+
+    start = navigate(home_url)
+    early_rooms = [link["room"] for link in layout_links(page, "nav a[href]") if link["room"]]
+    navigation = layout_home_links(page)
+    routes = dict.fromkeys([home_url, *navigation["routes"]])
+    rooms = navigation["rooms"]
+    discovery = {
+        "rooms_before_wait": early_rooms,
+        "starting_rooms": [urlsplit(url).path for url in routes if re.fullmatch(r"/rooms/[^/]+", urlsplit(url).path)],
+        "panel_links": {},
+    }
+    capture_url(start, "home")
+    start = monotonic()
+    page.get_by_role("button", name="Menu", exact=True).click()
+    settle_layout(page, probe)
+    capture("home-drawer", start)
+
+    linked = {}
+    for url in routes:
+        start = navigate(url)
+        path = urlsplit(page.url).path
+        linked.update(dict.fromkeys(links("header a[href], nav a[href]")))
+        if re.fullmatch(r"/rooms/[^/]+", path):
+            info = main.locator(f'header a[href="{path}/info"]')
+            require_layout_visible(page, probe, info,
+                                   f"{path}: the room info link must be visible before collecting panel links")
+            if url == rooms["Keys"]:
+                for panel in ("members", "threads"):
+                    opener = main.locator(f'a[href^="{path}/{panel}/"]')
+                    require_layout_visible(page, probe, opener,
+                                           f"Keys: a {panel} link must be visible before collecting panel links")
+            # Room panels also have link openers outside the landmarks.
+            panel_links = links("main a[href]")
+            discovered = discovery["panel_links"][path] = []
+            for panel in ("info", "members", "threads"):
+                pattern = rf"{re.escape(path)}/{panel}(?:/[^/]+)?"
+                first = next((href for href in panel_links if re.fullmatch(pattern, urlsplit(href).path)), None)
+                if first:
+                    linked[first] = None
+                    discovered.append(urlsplit(first).path)
+        capture_url(start)
+        lists = page.get_by_role("listbox")
+        for index in range(lists.count()):
+            if index:
+                navigate(url)
+            row = lists.nth(index).get_by_role("option").first
+            if row.count():
+                start = monotonic()
+                # Dispatch to the row itself, which may contain interactive cells.
+                row.dispatch_event("click")
+                settle_layout(page, probe)
+                capture_url(start)
+
+    for url in linked:
+        if url not in seen:
+            capture_url(navigate(url))
+
+    # These scenes require a key or typed query, or have no inbound link.
+    planning_url = rooms["Planning"]
+    start = navigate(planning_url)
+    page.keyboard.press("/")
+    search = page.get_by_role("searchbox", name="Search Planning")
+    expect(search).to_be_focused()
+    search.fill("quarterly")
+    search.press("Enter")
+    page.wait_for_url(f"{planning_url}/search/quarterly")
+    settle_layout(page, probe)
+    capture_url(start, "room-search")
+
+    start = monotonic()
+    inbox(page)
+    page.keyboard.press("c")
+    page.wait_for_url("**/compose/*")
+    settle_layout(page, probe)
+    capture_url(start, "compose")
+
+    start = navigate(home_url)
+    page.keyboard.press("?")
+    settle_layout(page, probe)
+    capture("help-dialog", start)
+    capture_url(navigate(origin + "/layout-not-found"), "not-found")
+
+    return {
+        "scenes": scenes, "violations": violations, "reports": reports, "counts": counts, "cohorts": cohorts,
+        "target_sizes": target_sizes, "badges": badges, "room_discovery": discovery, "seconds": round(monotonic() - started, 2),
+        "slow": sorted(slow, key=lambda view: view["seconds"], reverse=True)[:5],
+    }
+
+
 STEPS = {
     f.__name__: f
-    for f in [layout_fixture, read, archive, undo, label, search, reply, matrix, todos, home, home_mobile, history, trash, attachment, tabs, room_draft, hostile, hostile_matrix, room_history, room_keys]
+    for f in [layout_fixture, read, archive, undo, label, search, reply, matrix, todos, home, home_mobile, history, trash, attachment, tabs, room_draft, hostile, hostile_matrix, room_history, room_keys, layout]
 }
 
 step = STEPS[sys.argv[1]]
@@ -970,18 +1353,24 @@ with sync_playwright() as p:
         context_options["http_credentials"] = {
             "username": os.environ["UPLINK_USER"], "password": os.environ["UPLINK_PASSWORD"],
         }
+    if step is layout:
+        context_options.update(is_mobile=True, has_touch=True, device_scale_factor=1, color_scheme="light")
     context = browser.new_context(
         ignore_https_errors=True,
-        viewport={"width": 1200, "height": 600},
+        viewport=PHONE if step is layout else {"width": 1200, "height": 600},
         **context_options,
     )
     page = context.new_page()
     errors = []
-    page.on("console", lambda m: m.type in ("error", "warning") and errors.append(f"{m.text} at {m.location['url']}"))
+    if step is not layout:
+        page.on("console", lambda m: m.type in ("error", "warning") and errors.append(f"{m.text} at {m.location['url']}"))
     page.on("pageerror", lambda e: errors.append(str(e)))
-    if step is not layout_fixture:
+    if step not in (layout_fixture, layout):
         inbox(page)
     result = step(page)
     browser.close()
-    assert not errors, errors
+    if step is layout:
+        result["pageerror"] = errors
+    else:
+        assert not errors, errors
     print(json.dumps(result))
