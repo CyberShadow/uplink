@@ -50,6 +50,11 @@
   margin: 0;
   border-width: 0 0 1px;
   padding-inline: 0;
+  min-inline-size: 0;
+}
+
+.recurrence > select {
+  max-inline-size: 100%;
 }
 
 .recurrence legend {
