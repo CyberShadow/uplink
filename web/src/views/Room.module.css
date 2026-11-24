@@ -185,7 +185,7 @@
 .sender {
   display: flex;
   align-items: center;
-  height: var(--line-height);
+  min-height: var(--line-height);
   gap: 4px;
   min-width: 0;
   font-weight: 600;
@@ -972,6 +972,15 @@ a.sender:hover .name {
 
   .content {
     grid-column: 1 / -1;
+  }
+
+  a.sender,
+  summary:has(+ .raw) {
+    min-height: 24px;
+  }
+
+  summary:has(+ .raw) {
+    align-content: center;
   }
 }
 
