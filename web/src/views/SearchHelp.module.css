@@ -29,3 +29,10 @@
   color: var(--accent);
   text-decoration: none;
 }
+
+@media (max-width: 720px) {
+  .help td:first-child {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
