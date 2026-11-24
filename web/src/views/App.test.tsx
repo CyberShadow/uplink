@@ -2796,18 +2796,34 @@ describe('room timeline', () => {
     await user.click(within(food).getByRole('button', { name: 'React with 🍕' }))
     reacted('🍕')
 
-    // Found by shortcode or name, best first: Enter takes the first.
+    // Found by shortcode or name, as typed at once, its box having the
+    // focus: best first; Enter takes the first, and gives the focus back
+    // to the box being written in.
+    const writing = screen.getByRole('textbox', { name: 'Message Lounge' })
+    await user.click(writing)
     picker = await open()
     await within(picker).findByRole('region', { name: 'Smileys & emotion' })
     const box = within(picker).getByRole('textbox', { name: 'Reaction' })
-    await user.type(box, 'thumbs')
+    expect(document.activeElement).toBe(box)
+    await user.keyboard('thumbs')
     expect(within(picker).queryByRole('region', { name: 'Smileys & emotion' })).toBeNull()
     expect(within(picker).queryByRole('navigation', { name: 'Groups' })).toBeNull()
     const found = within(picker).getByRole('region', { name: 'Emoji' })
     expect(within(found).getAllByRole('button').map((b) => b.textContent)).toEqual(['👍️', '👎️'])
     expect(within(found).getAllByRole('button').map((b) => b.title)).toEqual([':+1:', ':-1:'])
-    await user.type(box, '{Enter}')
+    await user.keyboard('{Enter}')
     reacted('👍️')
+    expect(document.activeElement).toBe(writing)
+
+    // As does Esc; but a click elsewhere takes the focus there.
+    await open()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'React' })).toBeNull()
+    expect(document.activeElement).toBe(writing)
+    await open()
+    await user.click(line('Lunch?'))
+    expect(screen.queryByRole('dialog', { name: 'React' })).toBeNull()
+    expect(document.activeElement).toBe(line('Lunch?'))
 
     // A shortcode typed whole is its emoji, the first found or not.
     picker = await open()

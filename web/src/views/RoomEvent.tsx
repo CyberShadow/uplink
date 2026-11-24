@@ -873,9 +873,7 @@ export function ReactionKey(props: { room: Room; event: RoomEvent; reactionKey: 
 }
 
 /** Whether a line's reaction picker is open: by the pointer, or by a
- * key (`+`), which gives it the focus (its first reaction; the arrows
- * move along it, and other keys type into its box), and has it back
- * once closed. */
+ * key (`+`); which of its controls takes the focus (`ReactionPicker`). */
 export type Reacting = null | 'pointer' | 'key'
 
 /** The button offering reactions, in its picker. */
@@ -887,10 +885,7 @@ function ReactButton(props: {
 }) {
   const { open, setOpen } = props
   const root = useRef<HTMLSpanElement>(null)
-  const close = () => {
-    setOpen(null)
-    if (open === 'key') root.current!.closest<HTMLElement>('[data-event]')!.focus()
-  }
+  const close = () => setOpen(null)
   useEscape(open !== null ? close : null)
   useEffect(() => {
     if (open === null) return
@@ -915,12 +910,12 @@ function ReactButton(props: {
       {open !== null && (
         <ReactionPicker
           room={props.room}
-          focus={open === 'key'}
+          by={open}
           choose={(key, shortcode) => {
             close()
             props.react(key, shortcode)
           }}
-          leave={() => setOpen(null)}
+          leave={close}
         />
       )}
     </span>

@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import type { ImagePack, Room, RoomId } from '../generated/protocol'
 import { useServices } from '../context'
 import { type Emoji, GROUPS, searchEmoji } from '../emoji'
-import { keepFocus } from '../keymap'
+import { focusShown, keepFocus } from '../keymap'
 import { packImagePath } from '../matrix'
 import { useEmoji } from './Autocomplete'
 import { useOpensAbove } from './popover'
@@ -99,12 +99,15 @@ export function vertically(from: Box, boxes: readonly Box[], direction: 1 | -1):
     .reduce((n, a) => (across(a.b) > across(n.b) ? a : n)).at
 }
 
-/** Shown in `room`, by its button (its parent, which it is placed by),
- * giving the focus to its first reaction if `focus`; `choose` takes a
- * reaction, and `leave` is the focus leaving it. */
+/** Shown in `room`, by its button (its parent, which it is placed by).
+ * It takes the focus, for its keys: opened by a key (`by`), to its first
+ * reaction, for the arrows to move along; by the pointer, to its box, for
+ * what is typed to search (`focusShown`). Closed, it gives the focus back
+ * to where it was, unless it was left by it. `choose` takes a reaction,
+ * and `leave` is the focus leaving it. */
 export function ReactionPicker(props: {
   room: Room
-  focus: boolean
+  by: 'pointer' | 'key'
   choose: (key: string, shortcode: string | null) => void
   leave: () => void
 }) {
@@ -125,9 +128,17 @@ export function ReactionPicker(props: {
   const scroller = useRef<HTMLDivElement>(null)
   // As large from the first, whatever it lists.
   const above = useOpensAbove(picker, true)
+  // At once, not after paint: keys typed right after the click are its.
   useLayoutEffect(() => {
-    if (props.focus) picker.current!.querySelector('button')!.focus()
-  }, [props.focus])
+    const element = picker.current!
+    const previous = document.activeElement as HTMLElement
+    if (props.by === 'key') element.querySelector('button')!.focus()
+    else focusShown(input.current!)
+    return () => {
+      const now = document.activeElement
+      if (element.contains(now) || now === document.body) previous.focus()
+    }
+  }, [props.by])
   const words = typed.trim().replace(/^:|:$/g, '').toLowerCase()
   const sections = useMemo(
     () => [...packSections(props.room.id, packs ?? [], words), ...(emoji ? emojiSections(emoji, words) : [])],

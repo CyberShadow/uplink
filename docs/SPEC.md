@@ -4591,10 +4591,14 @@ buttons.
   message, by key with their count, those of the account highlighted; a
   click adds one's own or takes it back. A custom reaction shows its
   image, named by its shortcode, and is added with it. The reaction
-  picker offers, after the quick ones, the images of the packs the room
-  offers (§9.9), by pack, as it opens; what is typed narrows them to
-  those whose shortcode or description (`body`) has it, and a whole
-  `:shortcode:` typed reacts with its image.
+  picker, opened by a click, gives the focus to its box, so that what is
+  typed searches at once (but for a finger's, as on a phone, which would
+  raise the keyboard); closed, but by the focus leaving it, it gives the
+  focus back to where it was. It offers, after the quick ones, the
+  images of the packs the room offers (§9.9), by pack, as it opens;
+  what is typed narrows them to those whose shortcode or description
+  (`body`) has it, and a whole `:shortcode:` typed reacts with its
+  image.
 - **Sends** that change a loaded event — reactions, edits, deletions —
   show on it while they go out (counted, "(saving…)", "Deleting…");
   others, and those needing a decision (refused, sent though
