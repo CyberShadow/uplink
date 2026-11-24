@@ -38,6 +38,7 @@ pkgs.testers.nixosTest {
       }
     ];
     environment.variables = {
+      UPLINK_LAYOUT_JS = "${./layout.js}";
       PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
       PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
     };

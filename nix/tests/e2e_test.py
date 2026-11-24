@@ -34,6 +34,13 @@ def register(user):
 
 
 start_all()
+
+with subtest("the layout checker reports each planted fixture violation"):
+    failures = ui("layout_fixture")["failures"]
+    if failures:
+        machine.copy_from_vm("/tmp/screenshots", "")
+    assert not failures, "\n".join(failures)
+
 authorize_uplink()
 
 machine.wait_for_unit("conduit.service")

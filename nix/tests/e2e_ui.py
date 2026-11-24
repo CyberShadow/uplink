@@ -3,8 +3,8 @@
 
   uplink-ui STEP [BROWSER]
 
-Each step starts from the Inbox and ends by printing a JSON summary; the
-test script checks the Gmail side between steps. Screenshots go to
+App steps start from the Inbox. Each step prints a JSON summary, and the
+test script checks the Gmail side between app steps. Screenshots go to
 /tmp/screenshots.
 """
 
@@ -13,9 +13,10 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 from urllib.parse import unquote
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error, expect, sync_playwright
 
 SHOTS = "/tmp/screenshots"
 os.makedirs(SHOTS, exist_ok=True)
@@ -29,6 +30,339 @@ def subjects(page):
 def inbox(page):
     page.goto(os.environ["UPLINK_URL"] + "/inbox")
     expect(page.get_by_role("listbox", name="Messages").get_by_role("option")).not_to_have_count(0, timeout=30000)
+
+
+def layout_line(width, scene, invariant, element, detail, screenshot):
+    return f"{width}px {scene}: {invariant} {element} — {detail} ({screenshot})"
+
+
+def layout_screenshot(page, scene, width):
+    filename = f"layout-{scene}-{width}.png"
+    page.add_style_tag(content="[data-layout-violation] { outline: 2px solid magenta !important; }")
+    page.screenshot(path=f"{SHOTS}/{filename}", full_page=True)
+    return f"screenshots/{filename}"
+
+
+def layout_fixture(page):
+    with open(os.environ["UPLINK_LAYOUT_JS"]) as source:
+        probe = source.read()
+    width = 390
+    page.set_viewport_size({"width": width, "height": 844})
+
+    def scroll_box(overflow):
+        return (f'<div aria-label="Scroll box" style="width: 80px; overflow: {overflow}">'
+                '<div style="width: 120px; height: 20px"></div></div>')
+
+    def date_box(overflow, text="Nov 24"):
+        return ('<div style="display: grid; grid-template-columns: 24px">'
+                f'<span aria-label="Date" style="white-space: nowrap; {overflow}">{text}</span></div>')
+
+    def overlapping(position, top):
+        return ('<div aria-label="First text" style="position: absolute; left: 20px; top: 20px">First text</div>'
+                f'<div aria-label="Second text" style="position: {position}; left: 22px; top: {top}px">Second text</div>')
+
+    def listbox(title):
+        return '<div role="listbox">' + ''.join(
+            f'<div role="option" aria-label="{label}" style="display: flex; flex-wrap: wrap; width: 120px; gap: 4px">'
+            f'<span class="title {label}">{text}</span><span class="date">Nov 24</span></div>'
+            for label, text in [("First", "Short"), ("Second", "Brief"), ("Third", title)]
+        ) + '</div>'
+
+    def button(label):
+        return f'<button aria-label="{label}" style="width: 16px; height: 16px; padding: 0"></button>'
+
+    def clipped_buttons(overflow):
+        return (
+            f'<div id="clip" style="overflow: {overflow}; width: 60px; height: 45px;">'
+            '<button aria-label="Partial" style="display: block; width: 30px; height: 30px"></button>'
+            '<button aria-label="Whole" style="display: block; width: 30px; height: 30px"></button>'
+            '</div><script>document.getElementById("clip").scrollTop = 15</script>'
+        )
+
+    def scrolled_obstruction(size):
+        return (
+            '<div style="height: 30px">' + button("Outside") + '</div>'
+            '<div id="clip" style="overflow: auto; width: 60px; height: 30px">'
+            f'<button aria-label="Inside" style="display: block; width: {size}px; height: {size}px"></button>'
+            '<div style="height: 30px"></div>'
+            '</div><script>document.getElementById("clip").scrollTop = 23</script>'
+        )
+
+    fixed = '<div aria-label="Fixed box" style="position: fixed; left: {}px; width: 40px; height: 20px"></div>'
+    grid = ('<div style="display: grid; grid-template-areas: &quot;main side&quot;">'
+            '<span style="grid-area: main">Main</span><span aria-label="Side cell" {}>Side</span></div>')
+
+    def image_rows(style):
+        image = '<img alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"'
+        rows = f'<div role="option"><input>{image}></div>' * 2
+        return (
+            '<style>[role=option] {width:100px;display:flex;align-items:start;height:36px;position:relative}'
+            'input {width:30px;height:12px;margin:0} img {width:12px;height:12px}</style>'
+            f'<div role="listbox">{rows}'
+            f'<div role="option" aria-label="Third"><input>{image} style="{style}"></div></div>'
+        )
+
+    cases = [
+        ("root-overflow", '<div style="width: 450px; height: 20px"></div>', [("I1a", "Fixture root", None)]),
+        ("root-fits", '<div style="width: 100%; height: 20px"></div>', []),
+        ("scroll-box", scroll_box("auto"), [("I1b", "Scroll box", None)]),
+        ("horizontal-strip", scroll_box("auto hidden"), []),
+        ("fixed-overflow", fixed.format(-20), [("I1c", "Fixed box", None)]),
+        ("fixed-fits", fixed.format(0), []),
+        ("text-spill", date_box(""), [("I2", "Date", "spill")]),
+        ("text-spill-below-fold", '<main style="height:120px;overflow:auto"><div style="height:240px"></div>'
+         f'{date_box("")}</main>', [("I2", "Date", "spill")]),
+        ("text-cut", date_box("overflow: hidden"), [("I2", "Date", "cut")]),
+        ("text-ellipsis", date_box("overflow: hidden; text-overflow: ellipsis"), []),
+        ("unplaced-cell", grid.format(""), [("I3", "Side cell", None)]),
+        ("placed-cell", grid.format('style="grid-area: side"'), []),
+        ("overlapping-text", overlapping("absolute", 21), [("I4", "First text", None)]),
+        ("separate-text", overlapping("absolute", 50), []),
+        ("separate-layers", overlapping("fixed", 21), []),
+        ("wrapped-row", listbox("A longer title"), [("I5", "Third", None)]),
+        ("aligned-rows", listbox("Small"), []),
+        ("close-buttons", '<div style="display: flex; gap: 2px">' + button("First") + button("Second") + '</div>',
+         [("I6", "First", None), ("I6", "Second", None)]),
+        ("lone-button", button("First"), []),
+        ("scrolled-target", clipped_buttons("auto"), []),
+        ("scrolled-obstruction", scrolled_obstruction(30), []),
+        ("hidden-target", clipped_buttons("hidden"), [("I6", "Partial", None)]),
+        ('clipped-target', """
+<style>button{box-sizing:border-box;padding:0}.wrap{width:16px;overflow:hidden;display:inline-block;vertical-align:top}</style>
+<div class="wrap">
+<button aria-label="clipped" style="width:40px;height:24px">
+</button>
+</div><button aria-label="adjacent" style="margin-left:2px;width:24px;height:24px;vertical-align:top">
+</button>
+""", [('I6', 'clipped', None)]),
+        ('cohort-hidden', """
+<style>.cell{display:inline-block;width:65px;height:20px}.hide{visibility:hidden}.wrap{display:block}</style>
+<div role="listbox">
+<div role="option">
+<span class="title cell">One</span>
+<span class="date cell">Mon</span>
+<span class="extra cell wrap hide">Unused</span>
+</div>
+<div role="option">
+<span class="title cell">Two</span>
+<span class="date cell">Tue</span>
+<span class="extra cell wrap hide">Unused</span>
+</div>
+<div role="option">
+<span class="title cell">Three</span>
+<span class="date cell">Wed</span>
+<span class="extra cell hide">Unused</span>
+</div>
+</div>
+""", []),
+        ('cohort-visible', """
+<style>.cell{display:inline-block;width:65px;height:20px}.hide{visibility:hidden}.wrap{display:block}</style>
+<div role="listbox">
+<div role="option">
+<span class="title cell">One</span>
+<span class="date cell">Mon</span>
+<span class="extra cell wrap">Unused</span>
+</div>
+<div role="option">
+<span class="title cell">Two</span>
+<span class="date cell">Tue</span>
+<span class="extra cell wrap">Unused</span>
+</div>
+<div role="option" aria-label="Third">
+<span class="title cell">Three</span>
+<span class="date cell">Wed</span>
+<span class="extra cell">Unused</span>
+</div>
+</div>
+""", [('I5', 'Third', None)]),
+        ('grid-contents', """
+<div style="display:grid;grid-template-areas:'first second'">
+<div style="display:contents">
+<span style="grid-area:first">First</span>
+<span aria-label="Unplaced">Unplaced</span>
+</div>
+</div>
+""", [('I3', 'Unplaced', None)]),
+        ('inline-block', """
+<div aria-label="Text" style="display:inline-block;width:14px;white-space:nowrap">Visible overflow</div>
+""", [('I2', 'Text', 'spill')]),
+        ('layer-contents', """
+<style>.wrapper{display:contents;position:relative;z-index:1}.text{position:absolute;top:20px;left:20px}</style>
+<div class="wrapper">
+<div class="text" aria-label="First text">Overlap</div>
+</div>
+<div class="text">Overlap</div>
+""", [('I4', 'First text', None)]),
+        ('layer-positioned', """
+<style>.text{position:absolute;top:20px;left:20px}.overlay{z-index:1}</style>
+<div class="text overlay">Overlap</div>
+<div class="text">Overlap</div>
+""", []),
+        ('layer-same', """
+<style>.text{position:absolute;top:20px;left:20px}</style>
+<div class="text" aria-label="First text">Overlap</div>
+<div class="text">Overlap</div>
+""", [('I4', 'First text', None)]),
+        ('scroll-clean', """
+<div id="strip" style="width:130px;overflow:auto hidden">
+<div style="width:400px;padding-left:180px;box-sizing:border-box">
+<div style="width:245px;white-space:nowrap">This text scrolls in its own box</div>
+</div>
+</div>
+<script>strip.scrollLeft=140</script>
+""", []),
+        ('scroll-clipped-circles', """
+<style>button{width:16px;height:16px;padding:0;position:absolute;top:0}</style>
+<div style="width:100px;overflow:auto hidden">
+<div style="position:relative;width:200px;height:30px">
+<button aria-label="A" style="left:112px">
+</button>
+<button aria-label="B" style="left:130px">
+</button>
+</div>
+</div>
+""", []),
+        ('scroll-spill', """
+<div id="strip" style="width:130px;overflow:auto hidden">
+<div style="width:400px;padding-left:180px;box-sizing:border-box">
+<div aria-label="Text" style="width:20px;white-space:nowrap">This text spills visibly and continues outside the scrolling window</div>
+</div>
+</div>
+<script>strip.scrollLeft=140</script>
+""", [('I2', 'Text', 'spill')]),
+        ('transformed-target', """
+<style>button{box-sizing:border-box;padding:0}</style>
+<div style="height:24px;width:16px;position:relative">
+<div style="width:32px;height:48px;overflow:hidden;transform:scale(.5);transform-origin:top left">
+<button aria-label="clipped" style="width:80px;height:48px">
+</button>
+</div>
+<button aria-label="adjacent" style="position:absolute;left:18px;top:0;width:24px;height:24px">
+</button>
+</div>
+""", [('I6', 'clipped', None)]),
+        ('visibility-override', """
+<div style="visibility:hidden">
+<div aria-label="Text" style="visibility:visible;display:inline-block;width:14px;white-space:nowrap">Visible overflow</div>
+</div>
+""", [('I2', 'Text', 'spill')]),
+
+        ("nested-cut", '<div style="width:35px; overflow:hidden"><div style="width:45px; overflow:auto hidden">'
+         f'{date_box("", "November")}</div></div>', [("I2", "Date", "spill"), ("I2", "Date", "cut")]),
+        ("fully-scrolled-obstruction", scrolled_obstruction(16), []),
+        ("visible-descendant-overlap",
+         '<div style="visibility:hidden"><div aria-label="First text" '
+         'style="visibility:visible;position:absolute;left:20px;top:20px">Overlap</div></div>'
+         '<div style="position:absolute;left:20px;top:21px">Overlap</div>',
+         [("I4", "First text", None)]),
+        ('hidden-grid-visible-item', """
+<div style="visibility:hidden;display:grid;grid-template-areas:'named'">
+        <span aria-label="visible item" style="visibility:visible">visible item</span>
+      </div>
+""", [('I3', 'visible item', None)]),
+        ('hidden-grid-visible-anonymous-item', """
+<div style="visibility:hidden;display:grid;grid-template-areas:'named'">
+        <span aria-label="visible text" style="display:contents;visibility:visible">visible text</span>
+      </div>
+""", [('I3', 'visible text', None)]),
+        ('opacity-through-contents', """
+<div style="display:grid;grid-template-areas:'named'">
+        <span style="display:contents;opacity:0"><span>opacity zero</span></span>
+      </div>
+""", []),
+        ('boxless-layer', """
+<div style="position:relative">
+        <span aria-label="Alpha" style="position:absolute;top:0;left:0">Alpha</span>
+        <div style="display:contents;position:relative;z-index:1">
+          <span style="position:absolute;top:0;left:0">Bravo</span>
+        </div>
+      </div>
+""", [('I4', 'Alpha', None)]),
+        ('fixed-absolute-sticky-layers', """
+<div>Normal</div>
+      <div style="position:fixed;top:8px;left:8px">Fixed</div>
+      <div style="position:absolute;z-index:1;top:8px;left:8px">Absolute</div>
+      <div style="position:sticky;z-index:1;top:0;margin-top:-18px">Sticky</div>
+""", []),
+        ('nested-scroll-then-hidden', """
+<div style="width:130px;overflow:hidden">
+        <div style="width:180px;overflow:auto hidden">
+          <div aria-label="Text" style="width:50px;white-space:nowrap;font:16px monospace">ABCDEFGHIJKLMNOPQRSTUVWX</div>
+        </div>
+      </div>
+""", [('I2', 'Text', 'cut'), ('I2', 'Text', 'spill')]),
+        ('transformed-absolute-containing-block', """
+<div style="overflow:hidden;width:40px;height:40px;transform:translateX(10px)">
+        <button aria-label="A" style="position:absolute;left:42px;top:0;width:16px;height:16px;padding:0"></button>
+        <button aria-label="B" style="position:absolute;left:60px;top:0;width:16px;height:16px;padding:0"></button>
+      </div>
+""", []),
+        ('transformed-fixed-containing-block', """
+<div style="overflow:hidden;width:40px;height:40px;transform:scale(1.2);transform-origin:0 0">
+        <button aria-label="A" style="position:fixed;left:42px;top:0;width:16px;height:16px;padding:0"></button>
+        <button aria-label="B" style="position:fixed;left:60px;top:0;width:16px;height:16px;padding:0"></button>
+      </div>
+""", []),
+        ('rotated-asymmetric-border-clip', """
+<div id="rotated-clipper" style="position:relative;width:40px;height:40px;border-left:20px solid;overflow:hidden;transform:rotate(180deg)">
+        <button aria-label="A" style="position:absolute;left:-20px;top:0;width:16px;height:16px;padding:0"></button>
+        <button aria-label="B" style="position:absolute;left:-4px;top:0;width:16px;height:16px;padding:0"></button>
+      </div>
+""", []),
+        ('scaled-asymmetric-border-clip', """
+<div style="position:relative;width:40px;height:40px;border-left:20px solid;overflow:hidden;transform:scale(1.5);transform-origin:0 0">
+        <button aria-label="A" style="position:absolute;left:-20px;top:0;width:16px;height:16px;padding:0"></button>
+        <button aria-label="B" style="position:absolute;left:-4px;top:0;width:16px;height:16px;padding:0"></button>
+      </div>
+""", []),
+        ('inline-link-exception', """
+<p>See <a href="#x">x</a> <button style="width:16px;height:16px;padding:0" aria-label="button 1"></button><button style="width:16px;height:16px;padding:0" aria-label="button 2"></button>.</p>
+""", [('I6', 'button 1', None), ('I6', 'button 2', None)]),
+        ("translated-narrow-clip", '<div style="width:10px;height:40px;transform:translate(0);overflow:hidden">'
+         '<button aria-label="Narrow" style="position:absolute;top:0;left:0;width:30px;height:30px;padding:0"></button>'
+         '</div>', []),
+        ("image-input-lines", image_rows("margin-top:20px"), [("I5", "Third", None)]),
+        ("hidden-image-excluded", image_rows("margin-top:20px;visibility:hidden"), []),
+        ("positioned-image-cell", image_rows("position:absolute;top:20px"), [("I5", "Third", None)]),
+    ]
+    target_labels = {
+        "transformed-absolute-containing-block": [], "transformed-fixed-containing-block": [],
+        "scaled-asymmetric-border-clip": ["B"], "inline-link-exception": ["button 1", "button 2"],
+    }
+    failures = []
+    for name, body, expected in cases:
+        scene = f"fixture-{name}"
+        page.set_content(f'<!doctype html><html aria-label="Fixture root"><body style="margin: 0">{body}</body></html>')
+        if name == "rotated-asymmetric-border-clip":
+            try:
+                page.evaluate(probe, {"outline": True})
+            except Error as error:
+                if "Unsupported layout transform on div#rotated-clipper" not in str(error):
+                    raise
+            else:
+                failures.append(f"{scene}: expected the unsupported transform error")
+            continue
+        sample = page.evaluate(probe, {"outline": True})
+        if name in target_labels:
+            labels = [target["element"]["label"] for target in sample["targets"]]
+            if labels != target_labels[name]:
+                failures.append(f"{scene}: expected targets {target_labels[name]}, got {labels}")
+        if name == "translated-narrow-clip":
+            widths = [target["width"] for target in sample["targets"]]
+            if widths != [10]:
+                failures.append(f"{scene}: expected a 10 px clipped target, got widths {widths}")
+        violations = sample["violations"]
+        expected = Counter(expected)
+        actual = Counter((v["invariant"], v["element"]["label"], v["detail"].get("kind")) for v in violations)
+        if actual == expected:
+            continue
+        screenshot = layout_screenshot(page, scene, width)
+        for v in violations:
+            failures.append(layout_line(width, scene, v["invariant"], v["element"], v["detail"], screenshot))
+        for (invariant, label, kind), count in (expected - actual).items():
+            failures.append(layout_line(width, scene, invariant, label,
+                                        f"missing {count} expected report(s), kind={kind!r}", screenshot))
+    return {"failures": failures}
 
 
 def read(page):
@@ -625,22 +959,28 @@ def room_keys(page):
 
 STEPS = {
     f.__name__: f
-    for f in [read, archive, undo, label, search, reply, matrix, todos, home, home_mobile, history, trash, attachment, tabs, room_draft, hostile, hostile_matrix, room_history, room_keys]
+    for f in [layout_fixture, read, archive, undo, label, search, reply, matrix, todos, home, home_mobile, history, trash, attachment, tabs, room_draft, hostile, hostile_matrix, room_history, room_keys]
 }
 
 step = STEPS[sys.argv[1]]
 with sync_playwright() as p:
     browser = getattr(p, sys.argv[2] if len(sys.argv) > 2 else "chromium").launch()
+    context_options = {}
+    if step is not layout_fixture:
+        context_options["http_credentials"] = {
+            "username": os.environ["UPLINK_USER"], "password": os.environ["UPLINK_PASSWORD"],
+        }
     context = browser.new_context(
-        http_credentials={"username": os.environ["UPLINK_USER"], "password": os.environ["UPLINK_PASSWORD"]},
         ignore_https_errors=True,
         viewport={"width": 1200, "height": 600},
+        **context_options,
     )
     page = context.new_page()
     errors = []
     page.on("console", lambda m: m.type in ("error", "warning") and errors.append(f"{m.text} at {m.location['url']}"))
     page.on("pageerror", lambda e: errors.append(str(e)))
-    inbox(page)
+    if step is not layout_fixture:
+        inbox(page)
     result = step(page)
     browser.close()
     assert not errors, errors
