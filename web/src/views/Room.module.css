@@ -312,7 +312,7 @@ a.sender:hover .name {
 
 .html pre {
   padding: 6px 8px;
-  overflow: auto;
+  overflow: auto hidden;
   border-radius: 4px;
   background: var(--nav-bg);
 }
