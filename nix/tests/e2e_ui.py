@@ -11,6 +11,7 @@ test script checks the Gmail side between steps. Screenshots go to
 import base64
 import json
 import os
+import re
 import sys
 from urllib.parse import unquote
 
@@ -123,7 +124,7 @@ def reply(page):
 def matrix(page):
     """Joins the Planning room it is invited to, reads Bob's message, and
     answers."""
-    page.get_by_role("navigation").get_by_role("link", name="Planning").click()
+    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Planning")).click()
     page.get_by_role("button", name="Join").click()
     expect(page.get_by_role("button", name="Leave")).to_be_visible(timeout=15000)
     timeline = page.get_by_role("list", name="Timeline")
@@ -300,7 +301,7 @@ def room_draft(page):
     """Writes to the Planning room without sending: another tab has what
     is written, and adds to it; reloaded, the room still has it."""
     nav = page.get_by_role("navigation")
-    nav.get_by_role("link", name="Planning").click()
+    nav.get_by_role("link", name=re.compile(r"^Planning")).click()
     box = page.get_by_role("textbox", name="Message Planning")
     expect(box).to_be_focused()
     page.keyboard.type("Half a thought")
@@ -316,7 +317,7 @@ def room_draft(page):
     other.keyboard.type(", finished")
     expect(box).to_have_value("Half a thought, finished")
     # The nav marks the room as having something written to it.
-    expect(nav.get_by_role("img", name="Draft")).to_be_visible()
+    expect(nav.get_by_role("link", name="Draft in Planning")).to_be_visible()
     page.screenshot(path=f"{SHOTS}/room-draft.png")
     page.reload()
     expect(page.get_by_role("textbox", name="Message Planning")).to_have_value("Half a thought, finished")
@@ -481,7 +482,7 @@ def hostile_matrix(page):
         route.continue_()
 
     page.context.route("**/*", sent)
-    page.get_by_role("navigation").get_by_role("link", name="Planning").click()
+    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Planning")).click()
     timeline = page.get_by_role("list", name="Timeline")
     message = timeline.get_by_role("listitem").filter(has_text="Hostile Matrix")
     expect(message).to_be_visible(timeout=15000)

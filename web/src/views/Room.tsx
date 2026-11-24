@@ -15,6 +15,7 @@ import type {
   MembershipChange,
   ReadMarker,
   Room,
+  RoomBox,
   RoomEvent,
   RoomEventId,
   RoomMember,
@@ -52,12 +53,22 @@ export function roomSearchPath(room: number, words: string): string {
   return `${roomPath(room)}/search/${encodeURIComponent(words)}`
 }
 
+/** The room, its thread of `root` open, and the thread's box focused. */
+export function roomThreadPath(room: number, root: number): string {
+  return `${roomPath(room)}/threads/${root}`
+}
+
+/** Where a box is written in: its thread, or the room. */
+export function roomBoxPath(at: RoomBox): string {
+  return at.thread === null ? roomPath(at.room) : roomThreadPath(at.room, at.thread)
+}
+
 /** The room, at one of its messages: shown, and its line focused. */
 export function roomEventPath(room: number, event: number): string {
   return `${roomPath(room)}/at/${event}`
 }
 
-export function RoomView(props: { room?: string; words?: string; event?: string }) {
+export function RoomView(props: { room?: string; words?: string; event?: string; thread?: string }) {
   const { matrix } = useServices()
   const rooms = matrix.rooms.value
   const room = rooms?.find((r) => String(r.id) === props.room)
@@ -70,14 +81,15 @@ export function RoomView(props: { room?: string; words?: string; event?: string 
       room={room}
       words={props.words === undefined ? null : decodeURIComponent(props.words)}
       at={props.event === undefined ? null : Number(props.event)}
+      thread={props.thread === undefined ? null : Number(props.thread)}
     />
   )
 }
 
 /** `words`: those its messages are searched for, if any; `at`: the
- * message it is opened at. */
-function Timeline(props: { room: Room; words: string | null; at: RoomEventId | null }) {
-  const { room, words, at: opened_at } = props
+ * message it is opened at; `thread`: the root of the thread opened. */
+function Timeline(props: { room: Room; words: string | null; at: RoomEventId | null; thread: RoomEventId | null }) {
+  const { room, words, at: opened_at, thread } = props
   const { route } = useLocation()
   const { matrix } = useServices()
   const timeline = matrix.timeline(room.id)
@@ -87,11 +99,17 @@ function Timeline(props: { room: Room; words: string | null; at: RoomEventId | n
   const composer = useRef<HTMLTextAreaElement>(null)
   const at = useMemo(() => ({ room: room.id, thread: null }), [room.id])
   const [mode, setMode] = useMode(at)
-  // A search shows over another panel, which closing it shows again.
+  // A search, or a thread, opened by the path shows over another panel,
+  // which closing it shows again.
   const [opened, setOpened] = useState<Panel>(null)
-  const panel: Panel = words !== null ? { type: 'search', words } : opened
+  const routed = useMemo<Panel>(
+    () =>
+      words !== null ? { type: 'search', words } : thread !== null ? { type: 'thread', root: thread, focus: 'box' } : null,
+    [words, thread],
+  )
+  const panel = routed ?? opened
   const setPanel = (panel: Panel) => {
-    if (words !== null) route(roomPath(room.id))
+    if (routed !== null) route(roomPath(room.id))
     setOpened(panel)
   }
   const [tagging, setTagging] = useState(false)

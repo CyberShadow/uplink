@@ -2089,7 +2089,11 @@ message back, while undoing the edit that emptied the box puts its text
 back in the box, whatever was written there since.
 
 The nav marks a room with text or files in one of its boxes (a pencil,
-"Draft").
+"Draft in …"): a link of its own, beside the room's, to the box: the
+room's own, if written in; else, of its threads', the one begun last,
+its thread opened at its box (`/rooms/:room/threads/:root`), wherever
+its root is in the timeline. A thread's root says "Draft" under it while
+its box is written in, replies or none.
 
 ---
 
@@ -4555,7 +4559,8 @@ buttons.
   answers above it, a click scrolling to it; a message of a thread
   whose root is not stored is marked so. A thread's root shows, under
   it, how many replies it has and the latest, a click opening the
-  thread in a panel beside the timeline, as Element's: the root, the
+  thread in a panel beside the timeline (by its route too,
+  `/rooms/:room/threads/:root`, at its box), as Element's: the root, the
   thread's messages and those being sent to it, and a box to write to
   it (text, with replies within the thread, edits and commands, as the
   room's). Any message not of a thread starts one, by its "Reply in
@@ -5901,6 +5906,7 @@ visible. Routes (handled by `preact-iso`):
 | `/rooms/:room`                         | Room timeline (uplink's room id)       |
 | `/rooms/:room/search/:words`           | The timeline, and its messages searched (§12.11) |
 | `/rooms/:room/at/:event`               | The timeline, at one of its messages, its line focused (§11.2) |
+| `/rooms/:room/threads/:root`           | The timeline, a thread open beside it, at its box (§7.6) |
 | `/matrix/:account/space/:space`        | Space overview (deferred)              |
 | `/calendar/:view/:date`                | Calendar, `week` or `agenda` (§10.2)   |
 | `/todos`                               | Todo list                              |

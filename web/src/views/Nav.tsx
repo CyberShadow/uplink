@@ -12,7 +12,7 @@ import { bySpaceOrder, moveSpace } from '../spaceOrder'
 import { useServices } from '../context'
 import { outboxCount, outboxNeedsAttention } from '../stores/drafts'
 import { allMailPath, inboxPath, mailPath } from './App'
-import { roomPath } from './Room'
+import { roomBoxPath, roomPath } from './Room'
 import { NotificationsItem } from './Notifications'
 import { awaitsUser, securityPath } from './Security'
 import styles from './Nav.module.css'
@@ -369,8 +369,6 @@ export function Nav(props: { open: boolean }) {
     tone: Tone = 'size',
     bold = false,
     mark: Mark = NONE,
-    /** Shown after its name. */
-    note: ComponentChildren = null,
   ) => {
     const current = shows(path, href)
     return (
@@ -384,7 +382,6 @@ export function Nav(props: { open: boolean }) {
       >
         {lead}
         <span class={styles.name}>{name}</span>
-        {note}
         <MarkDot mark={mark} />
         <Count count={count} tone={tone} />
         <MarkCount mark={mark} />
@@ -493,8 +490,11 @@ export function Nav(props: { open: boolean }) {
   const roomNode = (node: RoomNode, depth: number, spaces?: readonly Room[]) => {
     const { room } = node
     if (linksTo(room)) {
+      // Something is written to it, and not sent (SPEC §7.6): a link of
+      // its own goes to where.
+      const drafted = matrix.drafts.rooms.value.get(room.id)
       return (
-        <li key={room.id}>
+        <li key={room.id} class={drafted && styles.withDraft}>
           {link(
             roomPath(room.id),
             <RoomAvatar room={room} />,
@@ -504,12 +504,16 @@ export function Nav(props: { open: boolean }) {
             'size',
             room.unread > 0,
             marks.room(room),
-            // Something is written to it, and not sent (SPEC §7.6).
-            matrix.drafts.rooms.value.has(room.id) && (
-              <span class={styles.drafted} role="img" aria-label="Draft" title="Has a draft">
-                <Icon name="pencil" />
-              </span>
-            ),
+          )}
+          {drafted && (
+            <a
+              href={roomBoxPath(drafted)}
+              class={styles.drafted}
+              aria-label={`Draft in ${room.name}`}
+              title={drafted.thread === null ? 'Has a draft' : 'Has a draft, in a thread: go to it'}
+            >
+              <Icon name="pencil" />
+            </a>
           )}
         </li>
       )

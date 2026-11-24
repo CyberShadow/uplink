@@ -32,6 +32,9 @@ const keyOf = (at: RoomBox) => `${at.room} ${at.thread ?? ''}`
 /** What a box never written to holds. */
 const empty = (at: RoomBox): RoomDraft => ({ at, revision: 0, text: '', reply_to: null, attachments: [] })
 
+/** Whether the box holds something to send. */
+const written = (draft: RoomDraft) => draft.text.trim() !== '' || draft.attachments.length > 0
+
 /** A change made here to what a box replies to, or to its files: shown
  * at once, until the drafts, loaded, are as of the entry that made it
  * (`until`; `null` until the server has answered). */
@@ -62,12 +65,16 @@ export class RoomDrafts {
     for (const { key, change } of this.local.value) drafts.set(key, change(drafts.get(key)))
     return drafts
   })
-  /** The rooms with something to send in a box of theirs. */
-  readonly rooms = computed<ReadonlySet<RoomId>>(() => {
-    const written = [...(this.drafts.value?.values() ?? [])].filter(
-      (d) => d.text.trim() !== '' || d.attachments.length > 0,
-    )
-    return new Set(written.map((d) => d.at.room))
+  /** The rooms with something to send in a box of theirs, and the box
+   * to go to for it: the room's own, if written in; else, of its
+   * threads', the last begun. */
+  readonly rooms = computed<ReadonlyMap<RoomId, RoomBox>>(() => {
+    const rooms = new Map<RoomId, RoomBox>()
+    // As listed: in the order begun.
+    for (const draft of this.drafts.value?.values() ?? []) {
+      if (written(draft) && rooms.get(draft.at.room)?.thread !== null) rooms.set(draft.at.room, draft.at)
+    }
+    return rooms
   })
   /** The files being uploaded. */
   readonly attaching = signal<readonly Attaching[]>([])
@@ -124,6 +131,13 @@ export class RoomDrafts {
   draft(at: RoomBox): RoomDraft | null {
     const drafts = this.drafts.value
     return drafts && (drafts.get(keyOf(at)) ?? empty(at))
+  }
+
+  /** Whether the box holds something to send; `false` until the drafts
+   * are loaded. */
+  written(at: RoomBox): boolean {
+    const draft = this.drafts.value?.get(keyOf(at))
+    return draft !== undefined && written(draft)
   }
 
   /** The session editing the box's text in this tab; the drafts must be

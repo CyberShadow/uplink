@@ -187,7 +187,10 @@ export function EventRow(
     deleting && styles.pending,
     props.target && styles.target,
   ]
-  const can = lineActions(props, useServices())
+  const services = useServices()
+  const can = lineActions(props, services)
+  // Of the main timeline, a root whose thread's box is written in.
+  const drafted = props.openThread !== null && services.matrix.drafts.written({ room: room.id, thread: event.id })
   const row = useRef<HTMLLIElement>(null)
   // Replied to or edited (by Up too), it shows, and is in view.
   useEffect(() => {
@@ -251,8 +254,8 @@ export function EventRow(
             toggle={(key, shortcode) => can.react?.(key, shortcode)}
           />
         )}
-        {event.thread !== null && props.openThread !== null && (
-          <ThreadSummaryButton room={room} summary={event.thread} open={props.openThread} />
+        {(event.thread !== null || drafted) && props.openThread !== null && (
+          <ThreadSummaryButton room={room} summary={event.thread} drafted={drafted} open={props.openThread} />
         )}
         {source && <pre class={styles.raw}>{pretty(event.raw)}</pre>}
       </div>
@@ -780,17 +783,29 @@ function ReplyPreview(props: { replied: RepliedEvent }) {
   )
 }
 
-/** Under a thread's root, as Element's: how many replies, and the latest. */
-function ThreadSummaryButton(props: { room: Room; summary: ThreadSummary; open: () => void }) {
-  const { latest, replies } = props.summary
-  const name = displayName(latest.sender, latest.sender_name)
+/** Under a thread's root, as Element's: how many replies, and the
+ * latest (`summary`, if it has any); and whether its box is written in. */
+function ThreadSummaryButton(props: { room: Room; summary: ThreadSummary | null; drafted: boolean; open: () => void }) {
+  const { summary } = props
+  const latest = summary?.latest
+  const name = latest && displayName(latest.sender, latest.sender_name)
   return (
     <button type="button" class={styles.threadSummary} onMouseDown={keepFocus} onClick={props.open}>
       <Icon name="messages-square" />
-      <span class={styles.threadCount}>{replies === 1 ? '1 reply' : `${replies} replies`}</span>
-      <MemberAvatar room={props.room} user={latest.sender} name={name} />
-      <span style={{ color: senderColor(latest.sender) }}>{name}</span>
-      <span class={styles.quoted}>{latest.redacted ? 'Message deleted' : (latest.body ?? latest.kind)}</span>
+      {summary && <span class={styles.threadCount}>{summary.replies === 1 ? '1 reply' : `${summary.replies} replies`}</span>}
+      {props.drafted && (
+        <span class={styles.threadDraft}>
+          <Icon name="pencil" />
+          Draft
+        </span>
+      )}
+      {latest && (
+        <>
+          <MemberAvatar room={props.room} user={latest.sender} name={name!} />
+          <span style={{ color: senderColor(latest.sender) }}>{name}</span>
+          <span class={styles.quoted}>{latest.redacted ? 'Message deleted' : (latest.body ?? latest.kind)}</span>
+        </>
+      )}
     </button>
   )
 }

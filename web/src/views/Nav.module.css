@@ -148,11 +148,25 @@
   color: var(--muted);
 }
 
-/* A room with something written to it and not sent. */
-.drafted {
+/* A room with something written to it and not sent: its row, and beside
+ * it, the link to where. */
+.withDraft {
   display: flex;
+  align-items: center;
+}
+
+.nav .withDraft > a:first-child {
+  flex: 1;
+  min-width: 0;
+  margin-right: 0;
+}
+
+.nav a.drafted {
   flex: none;
-  margin: 0 2px;
+  gap: 0;
+  padding: 6px;
+  margin-right: 8px;
+  border-radius: 50%;
 }
 
 .drafted svg {

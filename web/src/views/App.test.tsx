@@ -2410,9 +2410,10 @@ describe('room composer', () => {
 
     await user.click(box())
     await user.keyboard('Shall we')
-    // Saved once typing pauses, and marked in the nav.
+    // Saved once typing pauses, and marked in the nav, by a link to it.
     await waitFor(() => expect(server.roomDraft(at).text).toBe('Shall we'))
-    await within(nav()).findByRole('img', { name: 'Draft' })
+    const drafted = await within(nav()).findByRole('link', { name: 'Draft in Lounge' })
+    expect(drafted.getAttribute('href')).toBe(`/rooms/${lounge.id}`)
 
     // Written in another tab meanwhile: both are in the box, the caret
     // where it was in the text.
@@ -2441,7 +2442,55 @@ describe('room composer', () => {
       room: lounge.id,
       content: text('Hm. Shall we dance?'),
     })
-    await waitFor(() => expect(within(nav()).queryByRole('img', { name: 'Draft' })).toBeNull())
+    await waitFor(() => expect(within(nav()).queryByRole('link', { name: 'Draft in Lounge' })).toBeNull())
+  })
+
+  it("marks a thread's draft on its root, and the nav's mark of it goes to it", async () => {
+    server.addMatrixAccount()
+    const lounge = server.addRoom('Lounge')
+    server.addRoom('Den')
+    const root = server.receive(lounge.id, { body: 'Look at this' })
+    server.receive(lounge.id, { body: 'Main line' })
+    const at = { room: lounge.id, thread: root.id }
+    const nav = () => screen.getByRole('navigation')
+    const timeline = () => screen.getByRole('list', { name: 'Timeline' })
+    const line = (text: string) => within(timeline()).getByText(text).closest('li')!
+    const user = await start(`/rooms/${lounge.id}`)
+    await within(timeline()).findByText('Main line')
+
+    // Begun in a thread of no replies yet, and left there.
+    await user.click(within(line('Look at this')).getByRole('button', { name: 'Reply in thread' }))
+    const thread = screen.getByRole('complementary', { name: 'Thread' })
+    await user.type(await within(thread).findByRole('textbox', { name: 'Reply in thread' }), 'ar')
+    await waitFor(() => expect(server.roomDraft(at).text).toBe('ar'))
+    await user.click(within(thread).getByRole('button', { name: 'Close thread' }))
+
+    // The room's own box is empty; its root says the thread has one.
+    expect((screen.getByRole('textbox', { name: 'Message Lounge' }) as HTMLTextAreaElement).value).toBe('')
+    within(line('Look at this')).getByRole('button', { name: 'Draft' })
+    const drafted = within(nav()).getByRole('link', { name: 'Draft in Lounge' })
+    expect(drafted.getAttribute('href')).toBe(`/rooms/${lounge.id}/threads/${root.id}`)
+
+    // From anywhere, the nav's mark opens the thread, at its box.
+    await user.click(within(nav()).getByRole('link', { name: /^Den/ }))
+    await screen.findByRole('textbox', { name: 'Message Den' })
+    await user.click(within(nav()).getByRole('link', { name: 'Draft in Lounge' }))
+    const box = await within(await screen.findByRole('complementary', { name: 'Thread' })).findByRole('textbox', {
+      name: 'Reply in thread',
+    })
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect((box as HTMLTextAreaElement).value).toBe('ar')
+    // Closed, the room is as it was, and its mark goes there again.
+    await user.click(screen.getByRole('button', { name: 'Close thread' }))
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Thread' })).toBeNull())
+    await user.click(within(nav()).getByRole('link', { name: 'Draft in Lounge' }))
+    await screen.findByRole('complementary', { name: 'Thread' })
+
+    // Emptied, it is marked no more.
+    await user.clear(screen.getByRole('textbox', { name: 'Reply in thread' }))
+    await waitFor(() => expect(server.roomDraft(at).text).toBe(''))
+    expect(within(line('Look at this')).queryByRole('button', { name: 'Draft' })).toBeNull()
+    expect(within(nav()).queryByRole('link', { name: 'Draft in Lounge' })).toBeNull()
   })
 
   it('sends at once what is typed and sent before it is saved, as no draft', async () => {

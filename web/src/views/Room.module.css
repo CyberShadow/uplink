@@ -511,6 +511,20 @@ button.sender:hover .name {
   font-weight: 600;
 }
 
+/* The thread's box is written in, and not sent (SPEC §7.6). */
+.threadDraft {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  font-style: italic;
+}
+
+.threadDraft svg {
+  width: 12px;
+  height: 12px;
+}
+
 /* Under the header: a pinned message, which a click shows. */
 .pinned {
   display: flex;
