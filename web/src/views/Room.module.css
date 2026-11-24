@@ -69,8 +69,11 @@
 
 .header h1 {
   margin: 0;
+  overflow: hidden;
   font-size: 18px;
   font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .topic {
