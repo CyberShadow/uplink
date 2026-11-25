@@ -102,7 +102,11 @@ impl Provider for Pop3Sync {
         let state = account.sync_state::<SyncState>().await?;
         let mut client = client::connect(&self.config, &self.sign_in, &self.tls).await?;
         let listed = client.uidl().await?;
-        let known = account.known().await?;
+        let ids = listed
+            .iter()
+            .map(|(_, uid)| format!("{DOWNLOADED}{uid}"))
+            .collect();
+        let known = account.known_among(ids).await?;
         let (stored, mut new): (Vec<_>, Vec<_>) = listed
             .iter()
             .partition(|(_, uid)| known.contains(&format!("{DOWNLOADED}{uid}")));

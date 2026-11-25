@@ -272,6 +272,22 @@ impl Account {
         self.known_up_to(i64::MAX).await
     }
 
+    /// Of `ids`, the external ids of the account's entries: looked up,
+    /// not of every entry read, as what a poll finds changed is few.
+    pub async fn known_among(&self, ids: Vec<String>) -> Result<HashSet<String>> {
+        let account = self.id.clone();
+        self.read(move |conn| {
+            Ok(conn
+                .prepare(
+                    "SELECT external_id FROM mail_entry
+                     WHERE account_id = ?1 AND external_id IN (SELECT value FROM json_each(?2))",
+                )?
+                .query_map(params![account, serde_json::to_string(&ids)?], |r| r.get(0))?
+                .collect::<Result<_, _>>()?)
+        })
+        .await
+    }
+
     /// External ids of the account's entries up to entry id `last`.
     pub async fn known_up_to(&self, last: i64) -> Result<HashSet<String>> {
         let account = self.id.clone();

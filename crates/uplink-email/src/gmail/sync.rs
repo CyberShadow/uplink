@@ -393,7 +393,7 @@ impl GmailSync {
         if touched.is_empty() && latest == from {
             return Ok(true);
         }
-        let known = account.known().await?;
+        let known = account.known_among(touched.clone()).await?;
         let (old, new): (Vec<String>, Vec<String>) =
             touched.into_iter().partition(|id| known.contains(id));
         let added = self.fetch_new(account, new).await?;

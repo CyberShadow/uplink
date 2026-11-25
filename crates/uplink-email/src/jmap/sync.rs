@@ -533,7 +533,14 @@ impl JmapSync {
         let mailboxes = Mailboxes::of(responses.take::<Got<Mailbox>>(mailboxes)?.list)?;
         let created: Got<Email> = responses.take(created)?;
         let updated: Got<Email> = responses.take(updated)?;
-        let known = account.known().await?;
+        let ids = (created
+            .list
+            .iter()
+            .chain(&updated.list)
+            .map(|e| e.id.clone()))
+        .chain(changes.destroyed.iter().cloned())
+        .collect();
+        let known = account.known_among(ids).await?;
         // Created or updated, an email new to uplink is fetched, and one it
         // has is relabelled: which it is, the server may say either way.
         let (old, new): (Vec<Email>, Vec<Email>) = created
