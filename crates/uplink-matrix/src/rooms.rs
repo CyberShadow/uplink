@@ -373,7 +373,7 @@ impl Observation for Synced {
                 )?;
             }
             let added: Vec<RoomEventId> = inserted.into_iter().flatten().collect();
-            let redacted = redact(tx, id, &room.version)?;
+            let redacted = redact(tx, id, &room.version, &added)?;
             let mut touched = touched(tx, &added, &redacted)?;
             // A member's new name names their messages that had none.
             add_touched(&mut touched, name_unnamed(tx, id, &added)?);
@@ -702,19 +702,41 @@ fn insert_events(
     Ok(added)
 }
 
-/// Redacts the room's events that its stored redactions redact and are
-/// not redacted yet, as the room `version`'s rules do; returns them.
-/// Since a redaction may come before what it redacts, or (from before
-/// V0025) have been stored without redacting it, it is not only those
-/// just synced that redact.
-fn redact(tx: &Transaction, room: RoomId, version: &str) -> Result<Vec<RoomEventId>> {
+/// Redacts, as the room `version`'s rules do, the events that the
+/// redactions just stored (`added`, of the room's events) redact, and
+/// those just stored that a redaction stored before redacts (it may come
+/// before what it redacts); returns them. Only what was just stored is
+/// looked at, not every redaction of the room (those of before V0025,
+/// stored without redacting, were redacted as rooms synced since).
+fn redact(
+    tx: &Transaction,
+    room: RoomId,
+    version: &str,
+    added: &[RoomEventId],
+) -> Result<Vec<RoomEventId>> {
+    let added = serde_json::to_string(&added.iter().map(|e| e.0).collect::<Vec<_>>())?;
     let pending: Vec<(i64, String, String)> = tx
         .prepare(
             "SELECT t.id, t.raw_json, r.raw_json
              FROM matrix_event r JOIN matrix_event t ON t.room = r.room AND t.event_id = r.redacts
-             WHERE r.room = ?1 AND r.redacts IS NOT NULL AND NOT t.redacted",
+             WHERE r.id IN (SELECT value FROM json_each(?2)) AND r.redacts IS NOT NULL
+               AND NOT t.redacted
+             UNION
+             -- Of each, a look-up, not a join, which SQLite would walk by
+             -- every redaction of the room.
+             SELECT id, raw_json, redaction FROM
+               (SELECT t.id, t.raw_json,
+                       (SELECT r.raw_json FROM matrix_event r
+                        WHERE r.room = t.room AND r.redacts = t.event_id
+                        ORDER BY r.id LIMIT 1) AS redaction
+                FROM matrix_event t
+                WHERE t.id IN (SELECT value FROM json_each(?2)) AND t.room = ?1
+                  AND NOT t.redacted)
+             WHERE redaction IS NOT NULL",
         )?
-        .query_map([room.0], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .query_map(params![room.0, added], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
         .collect::<Result<_, _>>()?;
     let rules = RoomVersionId::try_from(version)
         .ok()
@@ -2291,7 +2313,7 @@ impl Observation for Filled {
             }
             _ => None,
         };
-        let redacted = redact(tx, self.room, &self.version)?;
+        let redacted = redact(tx, self.room, &self.version, &added)?;
         let mut touched = touched(tx, &added, &redacted)?;
         // Earlier messages of members named later.
         add_touched(&mut touched, name_unnamed(tx, self.room, &added)?);

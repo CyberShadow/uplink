@@ -2010,6 +2010,20 @@ mod relations {
         );
     }
 
+    /// A redaction stored before what it redacts (as filling a gap stores
+    /// what came before it) redacts it as it is stored.
+    #[tokio::test]
+    async fn a_redaction_stored_first_redacts_what_comes_after() {
+        let db = Db::new();
+        db.sync_json(&[text("$0", "@bob:x", "hi"), redaction("$2", "@bob:x", "$1")])
+            .await;
+        db.sync_json(&[text("$1", "@bob:x", "secret")]).await;
+        let timeline = db.timeline().await;
+        let message = timeline.iter().find(|e| e.event_id == "$1").unwrap();
+        assert!(message.redacted);
+        assert_eq!(message.body, None);
+    }
+
     #[tokio::test]
     async fn redactions_redact_and_change_what_shows_them() {
         let db = Db::new();
