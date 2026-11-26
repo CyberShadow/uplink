@@ -2059,8 +2059,7 @@ a box never written to is empty, at revision 0, and has no row; a row,
 once made, stays when the box is emptied, so that its revision only
 rises (a revision starting over would let a stale edit apply). A draft
 (`RoomDraft`) is the box's text as typed (Markdown, or a command), what
-its message replies to, and, of a room's box, the files to send with it
-(a thread's messages take none, §12.11).
+its message replies to, and the files to send with it (§12.11).
 
 - **The text** is edited as a mail draft's is (§7.2), by the same splices
   against a revision, the same session in the client and the same rebase:
@@ -2072,7 +2071,8 @@ its message replies to, and, of a room's box, the files to send with it
   nothing), whose inverse sets what it replaced.
 - **Files** are uploaded as a mail draft's (§7.4), when attached, pasted
   or dropped, then attached by `matrix.draft.attach` and removed by
-  `matrix.draft.detach`, each the other's inverse.
+  `matrix.draft.detach`, each the other's inverse. Attachments belong to
+  the box's draft row, and both requests identify the box.
 
 The last two leave the revision as it is and announce themselves with
 `RoomDraftsChanged`, upon which tabs list the drafts again
@@ -2080,8 +2080,8 @@ The last two leave the revision as it is and announce themselves with
 shows it at once, until the drafts it lists are as of the change's entry.
 
 **Sending is not of the draft.** The client sends what it makes of the
-text (a message, or a command's doing, §12.11) and of each file, as
-before (§9.3), and empties the box by the ops that filled it: the text by
+text (a message, a caption, or a command's doing, §12.11) and of each
+file (§9.3), and empties the box by the ops that filled it: the text by
 an edit, the reply by setting none, each file by detaching it. So a
 message typed and sent before the 500 ms pause was never saved, and
 leaves nothing but its send in the log; and undoing a send takes the
@@ -3335,8 +3335,12 @@ JSON since V0026) is one of:
   as drafts' are, §7.4) with its name and MIME type: the SDK's
   `send_attachment` uploads it (encrypted, in an encrypted room) and
   sends it as `m.image`, `m.video`, `m.audio` or `m.file`, by its type,
-  maybe as a reply. A retry uploads it again (only the event is
-  deduplicated), which leaves the earlier upload unused;
+  with an optional reply and thread, with the same thread fallback as
+  text. An optional caption has a body and format, rendered with the
+  same formatting and mentions as text. With a caption, the event's
+  `body` is the caption and `filename` names the file. A retry uploads
+  it again (only the event is deduplicated), which leaves the earlier
+  upload unused;
 - the room's **name** or **topic** (`m.room.name`, `m.room.topic`; empty
   takes it away), as state events. Setting state is idempotent, so a
   retry is safe;
@@ -4562,9 +4566,10 @@ buttons.
   thread in a panel beside the timeline (by its route too,
   `/rooms/:room/threads/:root`, at its box), as Element's: the root, the
   thread's messages and those being sent to it, and a box to write to
-  it (text, with replies within the thread, edits and commands, as the
-  room's). Any message not of a thread starts one, by its "Reply in
-  thread" button. While a room shows, the search box at the top (which
+  it (text and files, with replies within the thread, edits and
+  commands, as in the room's box). Any message outside a thread starts
+  one by its "Reply in thread" button. While a room shows, the search
+  box at the top (which
   `/` focuses) searches it, not mail ("Search Lounge", without the
   query language's help link): its route (`/rooms/:room/search/:words`,
   where a search of everything opens a room found by its messages)
@@ -4686,9 +4691,12 @@ buttons.
   italic, struck or code (or unmark it, if so marked), and with nothing
   selected put the caret between the marks; `Ctrl+U` attaches files, as
   the paperclip. Files attached (the paperclip), pasted or dropped on
-  the room are listed above the box, to remove or send with the
-  message, as files after it (the first answering what it replies to if
-  there is no text); one still uploading is listed too, and waited for.
+  the room or thread box are listed above their box. With one file,
+  message text, including formatted command output, becomes the file's
+  caption. With several files or an emote, the text goes first, then
+  the files. Without text, the first file answers the explicit reply,
+  if any. Commands that take another action leave the files in the
+  draft. The box lists files still uploading and waits for them.
   What is written, what it replies to and the files are the box's
   draft (§7.6): saved as typed, kept on leaving the room, and every
   tab's, each showing what another writes.

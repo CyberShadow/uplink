@@ -18,6 +18,28 @@ beforeEach(() => {
 const bodies = (room: number) => client.matrix.timeline(room).events.value?.map((e) => e.body)
 
 describe('MatrixStore', () => {
+  it('keeps attachments in the room and its thread drafts independently', async () => {
+    const room = server.addRoom('Lounge')
+    const root = server.receive(room.id, { body: 'root' })
+    const main = { room: room.id, thread: null }
+    const thread = { room: room.id, thread: root.id }
+    const drafts = client.matrix.drafts
+    const names = (at: typeof main | typeof thread) => drafts.draft(at)?.attachments.map((file) => file.name)
+    client.reset()
+    await vi.waitFor(() => expect(names(main)).toEqual([]))
+
+    await drafts.attach(main, [new File(['main'], 'main.txt')])
+    await drafts.attach(thread, [new File(['thread'], 'thread.txt')])
+    await vi.waitFor(() => expect([names(main), names(thread)]).toEqual([['main.txt'], ['thread.txt']]))
+
+    const attachment = drafts.draft(thread)!.attachments[0].id
+    await drafts.detach(thread, attachment)
+    expect(server.requests).toContainEqual({ type: 'detach_from_room_draft', at: thread, attachment })
+    await vi.waitFor(() => expect(server.roomDraft(thread).attachments).toEqual([]))
+    client.reset()
+    await vi.waitFor(() => expect([names(main), names(thread)]).toEqual([['main.txt'], []]))
+  })
+
   it('lists rooms with their unread counts, as they change', async () => {
     const room = server.addRoom('Lounge')
     client.reset()

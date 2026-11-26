@@ -179,7 +179,10 @@ fn named(content: &MatrixContent) -> String {
             format!("the reaction {}", shortcode.as_ref().unwrap_or(key))
         }
         MatrixContent::Redaction { .. } => "the deletion".to_owned(),
-        MatrixContent::File { name, .. } => quote(name),
+        MatrixContent::File { name, caption, .. } => match caption {
+            Some(caption) => format!("{} with caption {}", quote(name), quote(&caption.body)),
+            None => quote(name),
+        },
         MatrixContent::Name { name } => format!("the name {}", quote(name)),
         MatrixContent::Topic { topic } => format!("the topic {}", quote(topic)),
         MatrixContent::Member { user, action, .. } => format!(
@@ -232,7 +235,7 @@ fn described(tx: &Transaction, room: RoomId, content: &MatrixContent) -> Result<
                 _ => "Deleted an event".to_owned(),
             }
         }
-        MatrixContent::File { name, .. } => format!("Sent {}", quote(name)),
+        MatrixContent::File { .. } => format!("Sent {}", named(content)),
         MatrixContent::Name { name } if name.is_empty() => "Took the room's name away".to_owned(),
         MatrixContent::Name { name } => format!("Named the room {}", quote(name)),
         MatrixContent::Topic { topic } if topic.is_empty() => {
@@ -589,6 +592,9 @@ fn followed_thread(
             replaces: Some(_), ..
         } => None,
         MatrixContent::Text {
+            thread: Some(root), ..
+        }
+        | MatrixContent::File {
             thread: Some(root), ..
         } => Some(root.clone()),
         MatrixContent::Text { .. } => Some(event_id.to_owned()),

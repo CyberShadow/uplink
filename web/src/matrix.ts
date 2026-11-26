@@ -48,7 +48,7 @@ export function sendSummary(content: MatrixContent): string {
     case 'redaction':
       return 'Deletion'
     case 'file':
-      return content.name
+      return content.caption ? `${content.name}: ${content.caption.body}` : content.name
     case 'name':
       return content.name === '' ? 'Name taken away' : `Name: ${content.name}`
     case 'topic':

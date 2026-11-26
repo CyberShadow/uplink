@@ -3,9 +3,9 @@
 //!
 //! A box (a room's, or one of its threads') holds the text as typed,
 //! edited by splices each based on the revision it was computed against,
-//! as a mail draft is (§7.2); what its message replies to; and, of a
-//! room's box, the files to send with it. A box never written to has no
-//! row: it is empty, at revision 0. Sending is not of the draft: the
+//! as a mail draft is (§7.2); what its message replies to; and the files
+//! to send with it. A box never written to has no row and is empty at
+//! revision 0. Sending is not of the draft: the
 //! client sends what it makes of the text, and empties the box by the
 //! same ops that filled it.
 
@@ -222,12 +222,14 @@ impl Op for SetReply {
     }
 }
 
-/// Attaches a stored blob to the room's box; with an `id`, as the
+/// Attaches a stored blob to the box; with an `id`, as the
 /// attachment it was before it was detached.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttachToDraft {
     pub room: RoomId,
+    #[serde(default)]
+    pub thread: Option<RoomEventId>,
     pub id: Option<DraftAttachmentId>,
     pub blob: BlobId,
     pub name: String,
@@ -235,16 +237,14 @@ pub struct AttachToDraft {
     pub size: i64,
 }
 
-/// The room's own box, which alone has files.
-fn of_room(room: RoomId) -> RoomBox {
-    RoomBox { room, thread: None }
-}
-
 impl Op for AttachToDraft {
     const KIND: &'static str = "matrix.draft.attach";
 
     fn apply(self, tx: &Transaction) -> Result<Applied> {
-        let at = of_room(self.room);
+        let at = RoomBox {
+            room: self.room,
+            thread: self.thread,
+        };
         let draft = row(tx, &at)?;
         let id = DraftAttachmentId(tx.query_row(
             "INSERT INTO matrix_draft_attachment (id, draft, blob, name, mime, size)
@@ -264,6 +264,7 @@ impl Op for AttachToDraft {
             description: format!("Attached '{}' to {}", self.name, named(tx, &at)?),
             inverse: Inverse::of(&DetachFromDraft {
                 room: self.room,
+                thread: self.thread,
                 attachment: id,
             }),
             events: changed(self.room),
@@ -275,6 +276,8 @@ impl Op for AttachToDraft {
 #[serde(deny_unknown_fields)]
 pub struct DetachFromDraft {
     pub room: RoomId,
+    #[serde(default)]
+    pub thread: Option<RoomEventId>,
     pub attachment: DraftAttachmentId,
 }
 
@@ -282,7 +285,10 @@ impl Op for DetachFromDraft {
     const KIND: &'static str = "matrix.draft.detach";
 
     fn apply(self, tx: &Transaction) -> Result<Applied> {
-        let at = of_room(self.room);
+        let at = RoomBox {
+            room: self.room,
+            thread: self.thread,
+        };
         let draft = row(tx, &at)?;
         let attachment = attachments(tx, draft.id)?
             .into_iter()
@@ -296,6 +302,7 @@ impl Op for DetachFromDraft {
             description: format!("Removed '{}' from {}", attachment.name, named(tx, &at)?),
             inverse: Inverse::of(&AttachToDraft {
                 room: self.room,
+                thread: self.thread,
                 id: Some(attachment.id),
                 blob: attachment.blob,
                 name: attachment.name,

@@ -344,16 +344,16 @@ pub enum ClientRequest {
         at: matrix::RoomBox,
         reply_to: Option<RoomEventId>,
     },
-    /// Attach the uploaded `blob` to the room's box, as a file `name` of
+    /// Attach the uploaded `blob` to the box, as a file `name` of
     /// type `mime`, to send with its message.
     AttachToRoomDraft {
-        room: RoomId,
+        at: matrix::RoomBox,
         blob: BlobId,
         name: String,
         mime: String,
     },
     DetachFromRoomDraft {
-        room: RoomId,
+        at: matrix::RoomBox,
         attachment: DraftAttachmentId,
     },
     /// Take a message being sent back: at once if it has not been handed

@@ -44,9 +44,9 @@ interface Local {
   until: TxLogId | null
 }
 
-/** A file being uploaded, to attach to a room's box. */
+/** A file being uploaded, to attach to a box. */
 export interface Attaching {
-  room: RoomId
+  at: RoomBox
   name: string
 }
 
@@ -184,10 +184,10 @@ export class RoomDrafts {
     )
   }
 
-  /** Uploads `files` and attaches them to the room's box, in order;
+  /** Uploads `files` and attaches them to the box, in order;
    * stops at one that fails. */
-  async attach(room: RoomId, files: readonly File[]): Promise<void> {
-    const attaching = files.map((file) => ({ room, name: file.name }))
+  async attach(at: RoomBox, files: readonly File[]): Promise<void> {
+    const attaching = files.map((file) => ({ at, name: file.name }))
     this.attaching.value = [...this.attaching.value, ...attaching]
     try {
       for (const file of files) {
@@ -201,7 +201,7 @@ export class RoomDrafts {
         const entry = await this.ops.dispatch(
           {
             type: 'attach_to_room_draft',
-            room,
+            at,
             blob: uploaded.blob,
             name: file.name,
             mime: file.type || 'application/octet-stream',
@@ -215,11 +215,11 @@ export class RoomDrafts {
     }
   }
 
-  detach(room: RoomId, attachment: DraftAttachmentId) {
+  detach(at: RoomBox, attachment: DraftAttachmentId) {
     return this.change(
-      { room, thread: null },
+      at,
       (draft) => ({ ...draft, attachments: draft.attachments.filter((a) => a.id !== attachment) }),
-      { type: 'detach_from_room_draft', room, attachment },
+      { type: 'detach_from_room_draft', at, attachment },
     )
   }
 

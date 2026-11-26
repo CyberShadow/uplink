@@ -332,7 +332,7 @@ function Timeline(props: { room: Room; panel: Panel; at: RoomEventId | null; fir
         onDrop={(event) => {
           if (room.membership !== 'joined' || !event.dataTransfer?.files.length) return
           event.preventDefault()
-          void matrix.drafts.attach(room.id, [...event.dataTransfer.files])
+          void matrix.drafts.attach({ room: room.id, thread: null }, [...event.dataTransfer.files])
         }}
       >
         <header class={styles.header}>
@@ -901,7 +901,7 @@ export function overlaid(
           : null
     const decided = isLocal(item) ? item.error === null : item.wanted && item.state !== 'refused'
     if (target === null || !decided || !loaded.has(target)) {
-      if ((content.type === 'text' ? content.thread : null) === thread) outgoing.push(item)
+      if ((content.type === 'text' || content.type === 'file' ? content.thread : null) === thread) outgoing.push(item)
       continue
     }
     if (content.type === 'redaction') overlays.redacted.add(target)

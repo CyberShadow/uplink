@@ -1094,29 +1094,37 @@ impl Matrix {
                             )
                         })
                 };
+                if let MatrixContent::Text {
+                    reply_to, thread, ..
+                }
+                | MatrixContent::File {
+                    reply_to, thread, ..
+                } = &checked
+                {
+                    let replied = reply_to.as_deref().map(event).transpose()?;
+                    if let Some(root) = thread {
+                        let invalid = |message: String| Err(error(ErrorCode::Invalid, message));
+                        if event(root)?.rel_type.as_deref() == Some("m.thread") {
+                            return invalid(format!("{root} is of a thread, not its root"));
+                        }
+                        if let (Some(reply_to), Some(replied)) = (reply_to, &replied) {
+                            let of_thread = replied.rel_type.as_deref() == Some("m.thread")
+                                && replied.relates_to.as_ref() == Some(root);
+                            if reply_to != root && !of_thread {
+                                return invalid(format!("{reply_to} is not of thread {root}"));
+                            }
+                        }
+                    }
+                }
                 match &checked {
                     MatrixContent::Text {
-                        reply_to,
-                        replaces,
-                        thread,
-                        ..
+                        replaces, thread, ..
                     } => {
-                        let replied = reply_to.as_deref().map(event).transpose()?;
-                        if let Some(root) = thread {
-                            let invalid = |message: String| Err(error(ErrorCode::Invalid, message));
-                            if event(root)?.rel_type.as_deref() == Some("m.thread") {
-                                return invalid(format!("{root} is of a thread, not its root"));
-                            }
-                            if replaces.is_some() {
-                                return invalid("an edit is of no thread".into());
-                            }
-                            if let (Some(reply_to), Some(replied)) = (reply_to, &replied) {
-                                let of_thread = replied.rel_type.as_deref() == Some("m.thread")
-                                    && replied.relates_to.as_ref() == Some(root);
-                                if reply_to != root && !of_thread {
-                                    return invalid(format!("{reply_to} is not of thread {root}"));
-                                }
-                            }
+                        if thread.is_some() && replaces.is_some() {
+                            return Err(error(
+                                ErrorCode::Invalid,
+                                "an edit is of no thread".into(),
+                            ));
                         }
                         if let Some(replaces) = replaces {
                             let edited = event(replaces)?;
@@ -1142,11 +1150,7 @@ impl Matrix {
                             ));
                         }
                     }
-                    MatrixContent::File { reply_to, .. } => {
-                        if let Some(reply_to) = reply_to {
-                            event(reply_to)?;
-                        }
-                    }
+                    MatrixContent::File { .. } => {}
                     // Whether the account may is the homeserver's to say.
                     MatrixContent::Name { .. }
                     | MatrixContent::Topic { .. }
@@ -1218,16 +1222,17 @@ impl Matrix {
 
     pub async fn attach_to_room_draft(
         &self,
-        room: RoomId,
+        at: RoomBox,
         blob: BlobId,
         name: String,
         mime: String,
     ) -> Response {
         let size = self.uploaded(&blob, &name, &mime)?;
-        self.check_box(RoomBox { room, thread: None }).await?;
+        self.check_box(at).await?;
         self.dispatcher
             .answer(AttachToDraft {
-                room,
+                room: at.room,
+                thread: at.thread,
                 id: None,
                 blob,
                 name,
@@ -1239,12 +1244,16 @@ impl Matrix {
 
     pub async fn detach_from_room_draft(
         &self,
-        room: RoomId,
+        at: RoomBox,
         attachment: DraftAttachmentId,
     ) -> Response {
-        self.check_box(RoomBox { room, thread: None }).await?;
+        self.check_box(at).await?;
         self.dispatcher
-            .answer(DetachFromDraft { room, attachment })
+            .answer(DetachFromDraft {
+                room: at.room,
+                thread: at.thread,
+                attachment,
+            })
             .await
     }
 

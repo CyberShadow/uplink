@@ -181,6 +181,7 @@ fn declarations() -> String {
         TimelinePage,
         MatrixSendState,
         MatrixContent,
+        FileCaption,
         MatrixSend,
         PendingMembership,
         SpaceOrderChange,

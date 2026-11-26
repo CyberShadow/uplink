@@ -3921,7 +3921,6 @@ describe('room timeline', () => {
     await within(thread).findByText('Saturday')
     within(thread).getByText('Plans?')
     const box = within(thread).getByRole('textbox', { name: 'Reply in thread' })
-    expect(within(thread).queryByRole('button', { name: 'Attach files' })).toBeNull()
     await user.type(box, 'Works for me{Enter}')
     expect(server.requests).toContainEqual({
       type: 'send_matrix_message',
@@ -4266,32 +4265,70 @@ describe('room timeline', () => {
     expect(within(timeline()).queryByRole('separator', { name: 'Events missing' })).toBeNull()
   })
 
-  it('sends files attached, with the message', async () => {
+  const sentContent = () => server.requests.flatMap((r) => (r.type === 'send_matrix_message' ? [r.content] : []))
+  const uploadedFile = (body: string) => new File([body], `${body}.txt`, { type: 'text/plain' })
+  const fileContent = (body: string) => ({
+    type: 'file',
+    blob: `blob:${body}`,
+    name: `${body}.txt`,
+    mime: 'text/plain',
+    reply_to: null,
+    caption: null,
+    thread: null,
+  })
+
+  it('sends one attachment with the message as its caption', async () => {
     server.addMatrixAccount()
     const room = server.addRoom('Lounge')
+    const at = { room: room.id, thread: null }
     const user = await start(`/rooms/${room.id}`)
-    await user.upload(screen.getByLabelText('Files'), new File(['hello'], 'hello.txt', { type: 'text/plain' }))
-    within(screen.getByRole('list', { name: 'Files to send' })).getByText('hello.txt')
+    await user.upload(screen.getByLabelText('Files'), uploadedFile('hello'))
+    await screen.findByRole('button', { name: 'Remove hello.txt' })
     await user.keyboard('Here{Enter}')
-    await waitFor(() =>
-      expect(server.requests).toContainEqual({
-        type: 'send_matrix_message',
-        key: expect.any(String),
-        room: room.id,
-        content: { type: 'file', blob: 'blob:hello', name: 'hello.txt', mime: 'text/plain', reply_to: null },
-      }),
-    )
-    expect(server.requests).toContainEqual({ type: 'send_matrix_message', key: expect.any(String), room: room.id, content: text('Here') })
+    await waitFor(() => expect(server.roomDraft(at).attachments).toEqual([]))
+    expect(sentContent()).toEqual([{ ...fileContent('hello'), caption: { body: 'Here', format: 'markdown' } }])
     expect(screen.queryByRole('list', { name: 'Files to send' })).toBeNull()
-    // The files were the draft's, until sent.
     expect(server.requests).toContainEqual({
       type: 'attach_to_room_draft',
-      room: room.id,
+      at,
       blob: 'blob:hello',
       name: 'hello.txt',
       mime: 'text/plain',
     })
-    await waitFor(() => expect(server.roomDraft({ room: room.id, thread: null }).attachments).toEqual([]))
+  })
+
+  it('sends the text followed by each attachment when there are several', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const user = await start(`/rooms/${room.id}`)
+    await user.upload(screen.getByLabelText('Files'), [uploadedFile('first'), uploadedFile('second')])
+    await screen.findByRole('button', { name: 'Remove second.txt' })
+    await user.keyboard('Here{Enter}')
+    await waitFor(() => expect(sentContent()).toEqual([text('Here'), fileContent('first'), fileContent('second')]))
+  })
+
+  it('sends an emote followed by the attachment', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const user = await start(`/rooms/${room.id}`)
+    await user.upload(screen.getByLabelText('Files'), uploadedFile('hello'))
+    await screen.findByRole('button', { name: 'Remove hello.txt' })
+    await user.keyboard('/me waves{Enter}')
+    await waitFor(() => expect(sentContent()).toEqual([text('waves', { emote: true }), fileContent('hello')]))
+  })
+
+  it('sends a file from the thread composer into that thread', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const root = server.receive(room.id, { body: 'Plans' })
+    const user = await start(`/rooms/${room.id}`)
+    await within(timeline()).findByText('Plans')
+    await user.click(within(line('Plans')).getByRole('button', { name: 'Reply in thread' }))
+    const thread = within(await screen.findByRole('complementary', { name: 'Thread' }))
+    await user.upload(await thread.findByLabelText('Files'), uploadedFile('hello'))
+    await thread.findByRole('button', { name: 'Remove hello.txt' })
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(sentContent()).toEqual([{ ...fileContent('hello'), thread: root.event_id }]))
   })
 })
 

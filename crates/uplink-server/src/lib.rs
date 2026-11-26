@@ -1264,17 +1264,13 @@ impl Backend for Services {
                 self.matrix.set_room_draft_reply(at, reply_to).await
             }
             ClientRequest::AttachToRoomDraft {
-                room,
+                at,
                 blob,
                 name,
                 mime,
-            } => {
-                self.matrix
-                    .attach_to_room_draft(room, blob, name, mime)
-                    .await
-            }
-            ClientRequest::DetachFromRoomDraft { room, attachment } => {
-                self.matrix.detach_from_room_draft(room, attachment).await
+            } => self.matrix.attach_to_room_draft(at, blob, name, mime).await,
+            ClientRequest::DetachFromRoomDraft { at, attachment } => {
+                self.matrix.detach_from_room_draft(at, attachment).await
             }
             ClientRequest::CancelMatrixSend { item } => self.matrix.cancel_send(item).await,
             ClientRequest::KeepMatrixSent { item } => self.matrix.keep_sent(item).await,

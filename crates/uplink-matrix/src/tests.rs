@@ -3626,12 +3626,12 @@ mod drafts {
     async fn files_are_attached_to_a_rooms_box() {
         let db = Db::new();
         db.sync(&[("$1", "@bob:x")], &[]).await;
-        let room = db.room().await.id;
+        let at = db.the_box().await;
         let blobs = uplink_storage::store::Store::blobs(db._dir.path());
         let blob = BlobId(blobs.put(b"a file").unwrap().0);
         let attach = |name: &str| {
             db.matrix
-                .attach_to_room_draft(room, blob.clone(), name.into(), "text/plain".into())
+                .attach_to_room_draft(at, blob.clone(), name.into(), "text/plain".into())
         };
         let attached = || async {
             let drafts = db.drafts().await;
@@ -3646,13 +3646,9 @@ mod drafts {
 
         // Detached, and attached again as it was, by undoing.
         let id = db.drafts().await[0].attachments[0].id;
-        let detached = dispatched(db.matrix.detach_from_room_draft(room, id).await);
+        let detached = dispatched(db.matrix.detach_from_room_draft(at, id).await);
         assert_eq!(attached().await, [("b.txt".into(), 6)]);
-        let again = db
-            .matrix
-            .detach_from_room_draft(room, id)
-            .await
-            .unwrap_err();
+        let again = db.matrix.detach_from_room_draft(at, id).await.unwrap_err();
         assert_eq!(again.code, ErrorCode::Conflict);
         db.dispatcher.undo(detached).await.unwrap();
         assert_eq!(db.drafts().await[0].attachments[0].id, id);
@@ -3663,7 +3659,7 @@ mod drafts {
         let none = BlobId("0".repeat(64));
         let refused = db
             .matrix
-            .attach_to_room_draft(room, none, "c.txt".into(), "text/plain".into())
+            .attach_to_room_draft(at, none, "c.txt".into(), "text/plain".into())
             .await;
         assert_eq!(refused.unwrap_err().code, ErrorCode::NotFound);
     }

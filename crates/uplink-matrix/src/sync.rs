@@ -48,7 +48,7 @@ use matrix_sdk::{
         },
         events::{
             receipt::ReceiptThread,
-            room::message::{AddMentions, FormattedBody},
+            room::message::{AddMentions, FormattedBody, TextMessageEventContent},
             AnyRoomAccountDataEvent, GlobalAccountDataEventType, StateEventType,
         },
         EventId, OwnedEventId, OwnedTransactionId, RoomId, UserId,
@@ -1032,6 +1032,8 @@ struct Sender {
     wake: broadcast::Receiver<Arc<LogEntry>>,
 }
 
+type MessageTargets = (Option<(String, String)>, Option<(String, String)>);
+
 impl Sender {
     /// Pushes until the process exits, retrying failures with backoff. A
     /// failure holds up the account's pushes, as they go in turn, so it is
@@ -1257,6 +1259,37 @@ impl Sender {
         Ok(())
     }
 
+    /// The explicit reply and the thread's fallback target, as stored.
+    async fn message_targets(
+        &self,
+        room: uplink_protocol::matrix::RoomId,
+        reply: Option<&str>,
+        thread: Option<&str>,
+    ) -> Result<MessageTargets> {
+        if reply.is_none() && thread.is_none() {
+            return Ok((None, None));
+        }
+        let reply = reply.map(str::to_owned);
+        let thread = thread.map(str::to_owned);
+        read(&self.reader, move |conn| {
+            let reply = reply
+                .map(|event| {
+                    let replied = rooms::stored_event(conn, room, &event)?
+                        .context("the event replied to is stored")?;
+                    Ok::<_, anyhow::Error>((event, replied.sender))
+                })
+                .transpose()?;
+            let thread = thread
+                .map(|root| {
+                    let latest = rooms::thread_latest(conn, room, &root)?;
+                    Ok::<_, anyhow::Error>((root, latest))
+                })
+                .transpose()?;
+            Ok((reply, thread))
+        })
+        .await
+    }
+
     /// Sends `content` to the room as transaction `txn_id`; the event id
     /// the homeserver gave it (but for changes to members, of which the
     /// homeserver says none), or why it did not. Fails if the file to
@@ -1277,39 +1310,16 @@ impl Sender {
                 replaces,
                 thread,
             } => {
-                // A reply mentions whom it answers, as the SDK's do.
-                let reply = match reply_to {
-                    Some(event) => {
-                        let event = event.clone();
-                        let replied = read(&self.reader, move |conn| {
-                            rooms::stored_event(conn, stored_room, &event)
-                        })
-                        .await?
-                        .context("the event replied to is stored")?;
-                        Some((reply_to.as_deref().expect("matched"), replied.sender))
-                    }
-                    None => None,
-                };
-                // Of a thread, it answers the thread's latest by fallback.
-                let thread = match thread {
-                    Some(root) => {
-                        let root = root.clone();
-                        let latest = read(&self.reader, {
-                            let root = root.clone();
-                            move |conn| rooms::thread_latest(conn, stored_room, &root)
-                        })
-                        .await?;
-                        Some((root, latest))
-                    }
-                    None => None,
-                };
+                let (reply, thread) = self
+                    .message_targets(stored_room, reply_to.as_deref(), thread.as_deref())
+                    .await?;
                 let content = text_content(
                     body,
                     *format,
                     *emote,
                     reply
                         .as_ref()
-                        .map(|(event, sender)| (*event, sender.as_str())),
+                        .map(|(event, sender)| (event.as_str(), sender.as_str())),
                     thread
                         .as_ref()
                         .map(|(root, latest)| (root.as_str(), latest.as_str())),
@@ -1347,6 +1357,8 @@ impl Sender {
                 name,
                 mime,
                 reply_to,
+                caption,
+                thread,
             } => {
                 let blobs = self.blobs.clone();
                 let hash = VariantHash(blob.0.clone());
@@ -1355,24 +1367,58 @@ impl Sender {
                     .expect("reading a blob does not panic")
                     .with_context(|| format!("reading blob {}", blob.0))?;
                 let mime: mime::Mime = mime.parse().context("the send's MIME type")?;
-                let reply = reply_to
-                    .as_deref()
-                    .map(|event| -> Result<_> {
-                        Ok(Reply {
-                            event_id: <&EventId>::try_from(event)?.to_owned(),
-                            enforce_thread: EnforceThread::MaybeThreaded,
-                            add_mentions: AddMentions::Yes,
-                        })
-                    })
-                    .transpose()?;
-                room.send_attachment(
-                    name,
-                    &mime,
-                    data,
-                    AttachmentConfig::new().txn_id(txn_id).reply(reply),
-                )
-                .await
-                .map(|sent| sent.event_id)
+                let mut config = AttachmentConfig::new().txn_id(txn_id);
+                if thread.is_some() {
+                    let (reply, thread) = self
+                        .message_targets(stored_room, reply_to.as_deref(), thread.as_deref())
+                        .await?;
+                    let reply = reply
+                        .as_ref()
+                        .map(|(event, sender)| (event.as_str(), sender.as_str()));
+                    let thread = thread
+                        .as_ref()
+                        .map(|(root, latest)| (root.as_str(), latest.as_str()));
+                    // Keep the SDK media upload and use the same relation as text.
+                    let mut extra = serde_json::Map::new();
+                    extra.insert(
+                        "m.relates_to".into(),
+                        message_relation(reply.map(|(event, _)| event), thread)
+                            .expect("thread relation"),
+                    );
+                    config = config.extra_content(Some(extra));
+                    if let Some((_, sender)) = reply {
+                        let mut mentions = matrix_sdk::ruma::events::Mentions::new();
+                        mentions
+                            .user_ids
+                            .insert(<&UserId>::try_from(sender)?.to_owned());
+                        config = config.mentions(Some(mentions));
+                    }
+                } else if let Some(event) = reply_to {
+                    config = config.reply(Some(Reply {
+                        event_id: <&EventId>::try_from(event.as_str())?.to_owned(),
+                        enforce_thread: EnforceThread::MaybeThreaded,
+                        add_mentions: AddMentions::Yes,
+                    }));
+                }
+                if let Some(caption) = caption {
+                    let content =
+                        text_content(&caption.body, caption.format, false, None, None, None);
+                    let mentions: matrix_sdk::ruma::events::Mentions =
+                        serde_json::from_value(content["m.mentions"].clone())?;
+                    let caption: TextMessageEventContent = serde_json::from_value(content)?;
+                    let mentions = match config.mentions.take() {
+                        Some(mut reply) => {
+                            reply.user_ids.extend(mentions.user_ids);
+                            reply.room = mentions.room;
+                            reply
+                        }
+                        None => mentions,
+                    };
+                    config = config.caption(Some(caption)).mentions(Some(mentions));
+                }
+                room.send_attachment(name, &mime, data, config)
+                    .await
+                    .map(|sent| sent.event_id)
             }
             MatrixContent::Name { name } => room
                 .send_state_event_raw("m.room.name", "", json!({ "name": name }))
@@ -1519,23 +1565,27 @@ pub fn text_content(
         }
         None => {
             let mut content = message(&replied);
-            let in_reply_to = |event: &str| json!({ "event_id": event });
-            match (thread, reply_to) {
-                (Some((root, latest)), reply_to) => {
-                    content["m.relates_to"] = json!({
-                        "rel_type": "m.thread",
-                        "event_id": root,
-                        "is_falling_back": reply_to.is_none(),
-                        "m.in_reply_to": in_reply_to(reply_to.map_or(latest, |(event, _)| event)),
-                    });
-                }
-                (None, Some((event, _))) => {
-                    content["m.relates_to"] = json!({ "m.in_reply_to": in_reply_to(event) });
-                }
-                (None, None) => {}
+            if let Some(relation) = message_relation(reply_to.map(|(event, _)| event), thread) {
+                content["m.relates_to"] = relation;
             }
             content
         }
+    }
+}
+
+fn message_relation(
+    reply: Option<&str>,
+    thread: Option<(&str, &str)>,
+) -> Option<serde_json::Value> {
+    let in_reply_to = |event: &str| json!({ "event_id": event });
+    match thread {
+        Some((root, latest)) => Some(json!({
+            "rel_type": "m.thread",
+            "event_id": root,
+            "is_falling_back": reply.is_none(),
+            "m.in_reply_to": in_reply_to(reply.unwrap_or(latest)),
+        })),
+        None => reply.map(|event| json!({ "m.in_reply_to": in_reply_to(event) })),
     }
 }
 

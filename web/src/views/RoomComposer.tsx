@@ -2,13 +2,12 @@
 // Markdown, and commands as Element's (`/me`, `/plain`, `/invite`…), with
 // completions of commands, members and emoji; a reply to a message, or an
 // edit of one's own (Up edits the last), which begins from the text the
-// server makes of it; and, but in a thread, files, attached, pasted or
-// dropped, sent with it. What is written, what it replies to and its
-// files are the box's draft (§7.6): the server's, saved as typed, and so
-// every tab's.
+// server makes of it; and files, attached, pasted or dropped. What is
+// written, what it replies to and its files are the box's draft (§7.6):
+// the server's, saved as typed, and so every tab's.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
-import type { Room, RoomBox, RoomEvent, RoomEventId } from '../generated/protocol'
+import type { FileCaption, Room, RoomBox, RoomEvent, RoomEventId } from '../generated/protocol'
 import { parse } from '../commands'
 import { diff, movePosition } from '../compose/splice'
 import { useServices } from '../context'
@@ -82,11 +81,9 @@ export function Composer(props: {
   const me = matrix.accounts.value!.find((a) => a.id === room.account)!.mxid
   const session = matrix.drafts.session(at)
   const draft = session.content.value.text
-  // Files go with a room's messages, not a thread's.
-  const attachable = at.thread === null
   const files = matrix.drafts.draft(at)!.attachments
-  const attaching = matrix.drafts.attaching.value.filter((a) => attachable && a.room === room.id)
-  const attach = (added: readonly File[]) => void matrix.drafts.attach(room.id, added)
+  const attaching = matrix.drafts.attaching.value.filter((a) => a.at.room === at.room && a.at.thread === at.thread)
+  const attach = (added: readonly File[]) => void matrix.drafts.attach(at, added)
   // Why the last message could not be sent, as a command uplink does not
   // know; until the box changes.
   const [error, setError] = useState<string | null>(null)
@@ -209,9 +206,9 @@ export function Composer(props: {
       italic: mark('*'),
       strike: mark('~~'),
       code: mark('`'),
-      // An edit is of the one message; files go with a room's messages.
+      // An edit is of the one message.
       ...(editing === null && { recallOlder: recall(-1), recallNewer: recall(1) }),
-      ...(editing === null && attachable && { attach: () => picker.current!.click() }),
+      ...(editing === null && { attach: () => picker.current!.click() }),
     },
     { within: props.textarea },
   )
@@ -250,8 +247,9 @@ export function Composer(props: {
       leave()
       return
     }
-    // The text answers what it replies to; else the first file does.
+    // The first event answers what the box replies to.
     let reply_to = mode.type === 'reply' ? mode.event.event_id : null
+    let caption: FileCaption | null = null
     if (value.trim() !== '') {
       const command = parse(value)
       switch (command.type) {
@@ -260,8 +258,12 @@ export function Composer(props: {
           return
         case 'message': {
           const { body, format, emote } = command
-          matrix.send(room.id, message(body, { format, emote, reply_to, thread }))
-          reply_to = null
+          if (files.length === 1 && !emote) {
+            caption = { body, format }
+          } else {
+            matrix.send(room.id, message(body, { format, emote, reply_to, thread }))
+            reply_to = null
+          }
           break
         }
         case 'member':
@@ -290,16 +292,24 @@ export function Composer(props: {
     }
     setMode({ type: 'new' })
     for (const { id, blob, name, mime } of files) {
-      matrix.send(room.id, { type: 'file', blob, name, mime, reply_to })
+      matrix.send(room.id, { type: 'file', blob, name, mime, reply_to, caption, thread })
       // Only the first answers what it replies to.
       reply_to = null
-      void matrix.drafts.detach(room.id, id)
+      void matrix.drafts.detach(at, id)
     }
   }
 
   return (
     <form
       class={styles.composer}
+      onDragOver={(event) => {
+        if (at.thread !== null && editing === null && event.dataTransfer?.types.includes('Files')) event.preventDefault()
+      }}
+      onDrop={(event) => {
+        if (at.thread === null || editing !== null || !event.dataTransfer?.files.length) return
+        event.preventDefault()
+        attach([...event.dataTransfer.files])
+      }}
       onSubmit={(event) => {
         event.preventDefault()
         send()
@@ -341,7 +351,7 @@ export function Composer(props: {
                 type="button"
                 aria-label={`Remove ${file.name}`}
                 onMouseDown={keepFocus}
-                onClick={() => void matrix.drafts.detach(room.id, file.id)}
+                onClick={() => void matrix.drafts.detach(at, file.id)}
               >
                 ✕
               </button>
@@ -356,7 +366,7 @@ export function Composer(props: {
         </ul>
       )}
       <div class={styles.input}>
-        {editing === null && attachable && (
+        {editing === null && (
           <>
             <button
               type="button"
@@ -413,7 +423,7 @@ export function Composer(props: {
           onClick={(event) => setCaret(event.currentTarget.selectionStart)}
           onPaste={(event) => {
             const pasted = [...(event.clipboardData?.files ?? [])]
-            if (pasted.length === 0 || editing || !attachable) return
+            if (pasted.length === 0 || editing) return
             event.preventDefault()
             attach(pasted)
           }}

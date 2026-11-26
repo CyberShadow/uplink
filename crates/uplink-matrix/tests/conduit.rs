@@ -1109,7 +1109,7 @@ fn text(body: &str) -> uplink_protocol::matrix::MatrixContent {
 /// encrypted room, come back folded into the events they are of.
 #[tokio::test(flavor = "multi_thread")]
 async fn replies_edits_reactions_redactions_and_files() {
-    use uplink_protocol::matrix::MatrixContent;
+    use uplink_protocol::matrix::{FileCaption, MatrixContent};
     let dir = tempfile::tempdir().unwrap();
     let homeserver = Homeserver::start(dir.path()).await;
     let bob = homeserver.register(dir.path(), "bob").await;
@@ -1283,22 +1283,45 @@ async fn replies_edits_reactions_redactions_and_files() {
     })
     .await;
 
-    // A file, encrypted as the room is.
+    // A captioned file in the same thread, encrypted as the room is.
     let png = b"\x89PNG\r\n\x1a\nnot really".to_vec();
     let blob = uplink_storage::store::Store::blobs(uplink.dir.path())
         .put(&png)
         .unwrap();
-    let timeline = send(MatrixContent::File {
+    send(MatrixContent::File {
         blob: uplink_protocol::compose::BlobId(blob.0),
         name: "dot.png".into(),
         mime: "image/png".into(),
         reply_to: None,
+        caption: Some(FileCaption {
+            body: "**A dot**".into(),
+            format: TextFormat::Markdown,
+        }),
+        thread: Some(root.event_id.clone()),
     })
     .await;
-    let image = timeline.last().unwrap();
+    let ServerResponse::Thread { replies, .. } =
+        uplink.matrix.list_thread(room.id, root.id).await.unwrap()
+    else {
+        panic!()
+    };
+    let [_, latest_text, image] = &replies[..] else {
+        panic!("expected the two text replies followed by the image")
+    };
     assert_eq!(image.msgtype.as_deref(), Some("m.image"));
-    assert_eq!(image.body.as_deref(), Some("dot.png"));
     let raw: serde_json::Value = serde_json::from_str(&image.raw).unwrap();
+    assert_eq!(raw["content"]["body"], "**A dot**");
+    assert_eq!(raw["content"]["filename"], "dot.png");
+    assert_eq!(raw["content"]["formatted_body"], "<strong>A dot</strong>");
+    assert_eq!(
+        raw["content"]["m.relates_to"],
+        json!({
+            "rel_type": "m.thread",
+            "event_id": root.event_id,
+            "is_falling_back": true,
+            "m.in_reply_to": { "event_id": latest_text.event_id }
+        })
+    );
     let mxc = raw["content"]["file"]["url"].as_str().unwrap().to_owned();
     // Fetched for the web client, decrypted.
     let media = uplink

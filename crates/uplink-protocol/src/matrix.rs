@@ -460,6 +460,10 @@ pub enum MatrixContent {
         name: String,
         mime: String,
         reply_to: Option<String>,
+        #[serde(default)]
+        caption: Option<FileCaption>,
+        #[serde(default)]
+        thread: Option<String>,
     },
     /// Names the room (`m.room.name`); empty takes the name away.
     Name { name: String },
@@ -471,6 +475,13 @@ pub enum MatrixContent {
         action: MemberAction,
         reason: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct FileCaption {
+    pub body: String,
+    pub format: TextFormat,
 }
 
 impl MatrixContent {

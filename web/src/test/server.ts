@@ -1610,7 +1610,7 @@ export class FakeServer implements Requester, Subscriber, Blobs {
         ])
       }
       case 'attach_to_room_draft': {
-        const at = { room: body.room, thread: null }
+        const { at } = body
         const draft = this.roomDraft(at)
         const attachment = {
           id: this.nextAttachment++,
@@ -1620,17 +1620,17 @@ export class FakeServer implements Requester, Subscriber, Blobs {
           size: this.blobs.get(body.blob)!,
         }
         this.roomDrafts.set(boxKey(at), { ...draft, attachments: [...draft.attachments, attachment] })
-        return this.dispatched(`Attached '${body.name}'`, [{ type: 'room_drafts_changed', rooms: [body.room] }])
+        return this.dispatched(`Attached '${body.name}'`, [{ type: 'room_drafts_changed', rooms: [at.room] }])
       }
       case 'detach_from_room_draft': {
-        const at = { room: body.room, thread: null }
+        const { at } = body
         const draft = this.roomDraft(at)
         if (!draft.attachments.some((a) => a.id === body.attachment)) {
           throw new RequestError({ code: 'conflict', message: 'the file is no longer attached' })
         }
         const attachments = draft.attachments.filter((a) => a.id !== body.attachment)
         this.roomDrafts.set(boxKey(at), { ...draft, attachments })
-        return this.dispatched('Removed a file', [{ type: 'room_drafts_changed', rooms: [body.room] }])
+        return this.dispatched('Removed a file', [{ type: 'room_drafts_changed', rooms: [at.room] }])
       }
       case 'cancel_matrix_send':
         return { type: 'dispatched', tx_log_id: this.cancelMatrixSend(body.item, 'Cancelled sending') }
