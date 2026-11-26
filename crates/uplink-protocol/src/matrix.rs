@@ -403,9 +403,8 @@ pub struct RoomDraft {
     pub text: String,
     /// The message it replies to, as the timeline lists it.
     pub reply_to: Option<RoomEvent>,
-    /// The files to send with it, in the order attached: of a room's
-    /// box only. Not part of the text: attaching and detaching leave the
-    /// revision as it is.
+    /// The files to send from this box, in the order attached. Attaching
+    /// and detaching leave the text revision as it is.
     pub attachments: Vec<crate::compose::DraftAttachment>,
 }
 

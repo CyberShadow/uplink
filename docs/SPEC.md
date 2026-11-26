@@ -3670,7 +3670,6 @@ which a verified device gives.
   out devices: another client does.
 - No deleting others' messages: one deletes one's own only (members are
   removed and banned, §12.11).
-- No files sent to a thread: its box sends text.
 
 ### 9.7 Joining and leaving
 

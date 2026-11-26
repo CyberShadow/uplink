@@ -1578,9 +1578,8 @@ text: string,
  */
 reply_to: RoomEvent | null, 
 /**
- * The files to send with it, in the order attached: of a room's
- * box only. Not part of the text: attaching and detaching leave the
- * revision as it is.
+ * The files to send from this box, in the order attached. Attaching
+ * and detaching leave the text revision as it is.
  */
 attachments: Array<DraftAttachment>, };
 
@@ -1858,4 +1857,4 @@ export type CalendarChanged = { account: string, };
 export const ROOM_UNREAD_COUNTED = 1000
 
 /** Of these types: what `Hello` says the client speaks. */
-export const PROTOCOL_VERSION = "1da8b3e1d394aa87"
+export const PROTOCOL_VERSION = "03e5b54211c08d8f"
