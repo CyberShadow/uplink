@@ -1114,7 +1114,7 @@ async fn replies_edits_reactions_redactions_and_files() {
     let homeserver = Homeserver::start(dir.path()).await;
     let bob = homeserver.register(dir.path(), "bob").await;
     let alice_phone = homeserver.register(dir.path(), "alice").await;
-    let _bob_received = sync_messages(&bob);
+    let mut bob_received = sync_messages(&bob);
     let uplink = Uplink::new(&homeserver);
     let _sync = uplink.pair_and_sync().await;
     let room_id = shared_room(&bob, &alice_phone).await;
@@ -1348,6 +1348,56 @@ async fn replies_edits_reactions_redactions_and_files() {
         .err()
         .unwrap();
     assert_eq!(refused.code, uplink_protocol::ErrorCode::NotFound);
+
+    // An explicit reply to the older thread member must win over fallback.
+    let replied = replies[0].event_id.clone();
+    send(MatrixContent::File {
+        blob: uplink_protocol::compose::BlobId(
+            uplink_storage::store::Store::blobs(uplink.dir.path())
+                .put(b"Text attachment")
+                .unwrap()
+                .0,
+        ),
+        name: "reply.txt".into(),
+        mime: "text/plain".into(),
+        reply_to: Some(replied.clone()),
+        caption: Some(FileCaption {
+            body: "<span>Explicit reply</span>".into(),
+            format: TextFormat::Html,
+        }),
+        thread: Some(root.event_id.clone()),
+    })
+    .await;
+    let ServerResponse::Thread { replies, .. } =
+        uplink.matrix.list_thread(room.id, root.id).await.unwrap()
+    else {
+        panic!()
+    };
+    let reply_file = replies.last().unwrap();
+    assert_eq!(reply_file.msgtype.as_deref(), Some("m.file"));
+    assert_eq!(reply_file.encryption, Encryption::Decrypted);
+    let raw: serde_json::Value = serde_json::from_str(&reply_file.raw).unwrap();
+    assert_eq!(raw["content"]["filename"], "reply.txt");
+    assert_eq!(raw["content"]["body"], "Explicit reply");
+    assert_eq!(
+        raw["content"]["formatted_body"],
+        "<span>Explicit reply</span>"
+    );
+    assert_eq!(
+        raw["content"]["m.relates_to"],
+        json!({
+            "rel_type": "m.thread",
+            "event_id": root.event_id,
+            "is_falling_back": false,
+            "m.in_reply_to": { "event_id": replied }
+        })
+    );
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while bob_received.recv().await.unwrap() != "Explicit reply" {}
+    })
+    .await
+    .expect("Bob decrypts the explicit file caption");
 
     // Deleting the reply.
     let timeline = send(MatrixContent::Redaction {

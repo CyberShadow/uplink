@@ -3623,6 +3623,75 @@ mod drafts {
     }
 
     #[tokio::test]
+    async fn thread_attachment_cannot_be_detached_from_the_room_box() {
+        let db = Db::new();
+        db.sync(&[("$1", "@bob:x")], &[]).await;
+        let room = db.the_box().await;
+        let thread = RoomBox {
+            thread: Some(db.timeline().await[0].id),
+            ..room
+        };
+        let blob = BlobId(
+            uplink_storage::store::Store::blobs(db._dir.path())
+                .put(b"same bytes")
+                .unwrap()
+                .0,
+        );
+        for (at, name) in [(thread, "thread.txt"), (room, "room.txt")] {
+            dispatched(
+                db.matrix
+                    .attach_to_room_draft(at, blob.clone(), name.into(), "text/plain".into())
+                    .await,
+            );
+        }
+        let reopened = Matrix::new(
+            db.dispatcher.clone(),
+            uplink_storage::open_reader(db._dir.path()).unwrap(),
+            db.rooms.clone(),
+            uplink_storage::store::Store::blobs(db._dir.path()),
+        );
+        let ServerResponse::RoomDrafts { drafts, .. } = reopened.list_room_drafts().await.unwrap()
+        else {
+            panic!()
+        };
+        let files = |at| {
+            &drafts
+                .iter()
+                .find(|draft| draft.at == at)
+                .unwrap()
+                .attachments
+        };
+        let [in_thread] = files(thread).as_slice() else {
+            panic!()
+        };
+        let [in_room] = files(room).as_slice() else {
+            panic!()
+        };
+        assert_eq!(in_thread.name, "thread.txt");
+        assert_eq!(in_room.name, "room.txt");
+        assert_eq!(
+            reopened
+                .detach_from_room_draft(room, in_thread.id)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        assert_eq!(
+            reopened
+                .detach_from_room_draft(thread, in_room.id)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        assert_eq!(db.drafts().await, drafts);
+        let detached = dispatched(reopened.detach_from_room_draft(thread, in_thread.id).await);
+        db.dispatcher.undo(detached).await.unwrap();
+        assert_eq!(db.drafts().await, drafts);
+    }
+
+    #[tokio::test]
     async fn files_are_attached_to_a_rooms_box() {
         let db = Db::new();
         db.sync(&[("$1", "@bob:x")], &[]).await;

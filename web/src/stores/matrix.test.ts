@@ -28,8 +28,11 @@ describe('MatrixStore', () => {
     client.reset()
     await vi.waitFor(() => expect(names(main)).toEqual([]))
 
-    await drafts.attach(main, [new File(['main'], 'main.txt')])
     await drafts.attach(thread, [new File(['thread'], 'thread.txt')])
+    await vi.waitFor(() => expect([names(main), names(thread)]).toEqual([[], ['thread.txt']]))
+    await drafts.attach(main, [new File(['main'], 'main.txt')])
+    await vi.waitFor(() => expect([names(main), names(thread)]).toEqual([['main.txt'], ['thread.txt']]))
+    client.reset()
     await vi.waitFor(() => expect([names(main), names(thread)]).toEqual([['main.txt'], ['thread.txt']]))
 
     const attachment = drafts.draft(thread)!.attachments[0].id
