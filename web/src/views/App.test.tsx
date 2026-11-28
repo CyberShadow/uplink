@@ -1438,7 +1438,7 @@ describe('matrix', () => {
       const lounge = server.addRoom('Lounge')
       // Unseen as the page opens: told by the badges, not notified of.
       const old = server.receive(lounge.id, { body: 'Earlier' })
-      const message = (event: RoomEvent): Unseen => ({ kind: 'message', room: lounge.id, name: 'Lounge', event })
+      const message = (event: RoomEvent): Unseen => ({ kind: 'message', room: lounge.id, name: 'Lounge', sound: null, event })
       server.unseen('quiet', [message(old)])
       const user = await start('/todos')
       await within(screen.getByRole('navigation')).findByRole('link', { name: 'Lounge' })
@@ -1557,6 +1557,46 @@ describe('matrix', () => {
       expect(played).toEqual([defaultPath])
     } finally {
       paused.mockRestore()
+      play.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each([
+    { label: 'plays the room sound', sound: 'mxc://example.org/ding', urgency: 'interrupting', expected: 'custom' },
+    { label: 'plays the default for an unset sound', sound: null, urgency: 'interrupting', expected: 'default' },
+    { label: 'keeps a quiet message silent', sound: 'mxc://example.org/ding', urgency: 'quiet', expected: 'silent' },
+    { label: 'plays the default for a malformed sound', sound: 'mxc://../x', urgency: 'interrupting', expected: 'default' },
+  ] as const)('$label', async ({ sound, urgency, expected }) => {
+    const shown = vi.fn()
+    class FakeNotification {
+      static permission = 'granted'
+      constructor(title: string) {
+        shown(title)
+      }
+      close() {}
+    }
+    const played: string[] = []
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) {
+      played.push(new URL(this.src).pathname)
+    })
+    vi.stubGlobal('Notification', FakeNotification)
+    try {
+      server.addMatrixAccount()
+      const room = server.addRoom('Lounge')
+      await start('/todos')
+      await waitFor(() => expect(server.requests.some((r) => r.type === 'subscribe' && r.of === 'unseen')).toBe(true))
+
+      const event = server.receive(room.id, { body: 'Hello' })
+      server.unseen(urgency, [{ kind: 'message', room: room.id, name: 'Lounge', sound, event }])
+      await waitFor(() => expect(shown).toHaveBeenCalledWith('Lounge'))
+      const paths = {
+        custom: [`/api/rooms/${room.id}/sound/example.org/ding`],
+        default: [new URL(DEFAULT_SOUND, document.baseURI).pathname],
+        silent: [],
+      }
+      expect(played).toEqual(paths[expected])
+    } finally {
       play.mockRestore()
       vi.unstubAllGlobals()
     }

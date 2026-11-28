@@ -850,6 +850,7 @@ impl Items {
                     .chain(messages.into_iter().map(|(room, event)| Unseen::Message {
                         room: room.id,
                         name: room.name.clone(),
+                        sound: room.sound.clone(),
                         event: Box::new(event),
                     }))
                     .chain(
@@ -1128,6 +1129,7 @@ mod tests {
                 bridge: None,
                 children: vec![],
                 space_order: None,
+                sound: None,
                 tags: None,
                 topic: None,
                 alias: None,
@@ -1882,38 +1884,47 @@ mod tests {
         ])
         .await
         .unwrap();
-        matrix(room(
-            as_of(),
-            "!r:x",
-            Membership::Joined,
-            vec![message("$1")],
-        ))
-        .await
-        .unwrap();
+        let mut synced = room(as_of(), "!r:x", Membership::Joined, vec![message("$1")]);
+        synced.rooms[0].sound = Some(Some("mxc://x/ding".into()));
+        matrix(synced).await.unwrap();
         matrix(room(as_of(), "!i:x", Membership::Invited, vec![]))
             .await
             .unwrap();
         // As home's second bucket has it, after one of what is starred.
         let query = "(is:unread OR is:invite) -has:(is:starred)";
-        let unseen = || async {
+        let list_unseen = || async {
             let listing = items
                 .unseen(query.into(), UnknownNames::False, 10)
                 .await
                 .unwrap();
             assert!(listing.next.is_none());
+            listing.listed
+        };
+        let names = |listing: Vec<Unseen>| {
             listing
-                .listed
-                .iter()
+                .into_iter()
                 .map(|unseen| match unseen {
-                    Unseen::Mail { entry, .. } => entry.subject.clone().unwrap(),
-                    Unseen::Message { event, .. } => event.event_id.clone(),
-                    Unseen::Invite { name, .. } => name.clone(),
+                    Unseen::Mail { entry, .. } => entry.subject.unwrap(),
+                    Unseen::Message { event, .. } => event.event_id,
+                    Unseen::Invite { name, .. } => name,
                 })
                 .collect::<Vec<_>>()
         };
+        let unseen = || async { names(list_unseen().await) };
         // The newest first: the invitation, as stored; of t, each entry;
         // not u, which is starred.
-        let mut all = unseen().await;
+        let listed = list_unseen().await;
+        assert!(matches!(&listed[0], Unseen::Invite { .. }));
+        assert!(serde_json::to_value(&listed[0])
+            .unwrap()
+            .get("sound")
+            .is_none());
+        assert!(listed.iter().any(|unseen| matches!(
+            unseen,
+            Unseen::Message { event, sound, .. }
+                if event.event_id == "$1" && sound.as_deref() == Some("mxc://x/ding")
+        )));
+        let mut all = names(listed);
         assert_eq!(all[0], "!i:x");
         all.sort();
         assert_eq!(all, ["!i:x", "$1", "s m1", "s m2"]);
@@ -1987,6 +1998,7 @@ mod tests {
                         bridge: None,
                         children: vec![],
                         space_order: None,
+                        sound: None,
                         tags: Some(vec!["u.home".into()]),
                         topic: None,
                         alias: None,

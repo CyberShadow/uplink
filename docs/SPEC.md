@@ -672,6 +672,7 @@ CREATE TABLE matrix_room (
   room_id      TEXT NOT NULL,        -- !opaque:server
   name         TEXT NOT NULL,        -- display name, as the SDK computes it
   encrypted    INTEGER NOT NULL,
+  sound        TEXT,                -- Element's notification sound (V0087; §9.5)
   read_up_to   INTEGER REFERENCES matrix_event(id), -- desired read marker
   read_pushed  INTEGER REFERENCES matrix_event(id), -- last receipt sent/seen
   membership_field TEXT NOT NULL,    -- Field<Membership> as JSON (§6.6, §9.7; V0071)
@@ -3595,6 +3596,19 @@ which a verified device gives.
   that icon too (as the room's current images are all it serves). A
   bridge without an icon has no badge, nor one whose icon is the room's
   avatar (as of the space a mautrix bridge gathers a login's rooms in).
+- Notification sound: Element's per-room custom sound, in
+  `im.vector.web.settings` room account data. Of `notificationSound`
+  (`{ url, name, type, size }`), uplink takes `url` if it is a string
+  beginning `mxc://`, as Element does. It is Element's alone: no spec
+  or MSC defines it, and Cinny, Nheko and Element X do not read it.
+  Uplink has no way to set it, so it is observed state (§6.6), stored
+  in `matrix_room.sound` (V0087) as each sync tells it: all on the
+  first sync, then only changes. V0087 syncs Matrix accounts afresh to
+  read sounds already set. The setting may also be account-wide, but
+  Element sets it only per room, so uplink reads the room setting.
+  `Room.sound` and the room's `Unseen` messages carry it. An
+  invitation's sync carries no account data and its notification
+  uses uplink's sound.
 - Others' read receipts are the SDK's, as its store keeps them:
   `ListReceipts` gives each joined member's (but the account's; those
   the client knows, as members are lazily loaded) latest `m.read`
@@ -3740,6 +3754,11 @@ decrypted, of encrypted rooms):
   homeserver's thumbnail of such media, scaled to fit 800×600, as
   Element asks for: of plain media only, since the homeserver cannot
   see encrypted ones (their senders attach thumbnails of their own).
+- `/api/rooms/:room/sound/:server/:media` — the room's current
+  notification sound (§9.5). It is plain media, since Element uploads
+  it unencrypted. Its signature gives its type: Ogg, WAV, MP3, FLAC,
+  MP4 or WebM. Other types are refused. It is sandboxed and cached for
+  good.
 - `/api/rooms/:room/members/:user/avatar` — a 64 px thumbnail of a
   member's avatar, as the SDK's store has it; cached for an hour, as
   members change their avatars. A member without one is `204 No
@@ -5021,6 +5040,12 @@ again, plays none. A sound already playing is allowed to finish, so a
 burst sounds once, as Element throttles its own after stacked sounds.
 Until the user has interacted with the page, the browser may block
 playback and the notification goes without a sound.
+
+A room's message uses the room's own sound if it has one (§9.5).
+Urgency still decides whether to sound. If its sound fails to load or
+decode, uplink's plays instead, as the notification is to be heard.
+Each sound is allowed to finish on its own, so two different ones may
+both play.
 
 What is notified of is messages (§5.7): mail's entries, a room's
 messages and invitations; to-dos and events have none, so are not

@@ -7,6 +7,7 @@ use crate::{
     follows::{self, SetFollows},
     image_packs, markdown, media,
     membership::ChangeMembership,
+    notification_sound,
     pins::SetPins,
     preview,
     query::Rooms,
@@ -139,6 +140,36 @@ impl Matrix {
             ))
         })?;
         Ok((mime, image))
+    }
+
+    /// The room's current notification sound `mxc`, as Element sets it.
+    pub async fn sound(
+        &self,
+        room: RoomId,
+        mxc: String,
+    ) -> Result<(&'static str, Vec<u8>), ServerError> {
+        let account = self
+            .reader
+            .read({
+                let mxc = mxc.clone();
+                move |conn| match notification_sound::of_room(conn, room).map_err(internal)? {
+                    Some((account, sound)) if sound.as_deref() == Some(mxc.as_str()) => Ok(account),
+                    Some(_) => Err(error(
+                        ErrorCode::NotFound,
+                        format!("{mxc} is not the sound of room {}", room.0),
+                    )),
+                    None => Err(no_room(room)),
+                }
+            })
+            .await?;
+        let client = self.client(&account)?;
+        let source = MatrixMediaSource::Plain(mxc.as_str().into());
+        let audio = client::media(&client, source, false)
+            .await
+            .map_err(internal)?;
+        let mime = media::audio_type(&audio)
+            .ok_or_else(|| error(ErrorCode::Invalid, format!("{mxc} is not audio played")))?;
+        Ok((mime, audio))
     }
 
     /// The image `mxc` of a pack the room offers (SPEC §9.9), as it is:

@@ -309,6 +309,7 @@ fn joined(room_id: &str, events: Vec<ObservedEvent>) -> ObservedRoom {
         bridge: None,
         children: vec![],
         space_order: None,
+        sound: None,
         tags: None,
         topic: None,
         alias: None,
@@ -995,6 +996,7 @@ mod membership {
                     bridge: None,
                     children: vec![],
                     space_order: None,
+                    sound: None,
                     tags: None,
                     topic: None,
                     alias: None,
@@ -1236,6 +1238,71 @@ mod membership {
     }
 }
 
+mod notification_sound {
+    use super::*;
+    use crate::notification_sound::parse;
+
+    const SOUND: &str = "mxc://x/a";
+
+    #[test]
+    fn reads_only_a_string_mxc_url_from_the_sound_setting() {
+        assert_eq!(
+            parse(&json!({
+                "notificationSound": { "url": SOUND, "name": "a.ogg", "type": "audio/ogg", "size": 1 }
+            }))
+            .as_deref(),
+            Some(SOUND)
+        );
+        for content in [
+            json!({}),
+            json!({ "notificationSound": null }),
+            json!({ "notificationSound": false }),
+            json!({ "notificationSound": { "url": 1 } }),
+            json!({ "notificationSound": { "url": "https://x/a" } }),
+        ] {
+            assert_eq!(parse(&content), None, "{content}");
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_changes_the_sound_only_when_the_setting_changes() {
+        let db = Db::new();
+        db.sync(&[], &[]).await;
+        let id = db.room().await.id;
+
+        for (sound, expected, changed) in [
+            (Some(Some(SOUND)), Some(SOUND), true),
+            (Some(Some(SOUND)), Some(SOUND), false),
+            (None, Some(SOUND), false),
+            (Some(None), None, true),
+        ] {
+            let entry = db
+                .observe(Synced {
+                    next_batch: "next".into(),
+                    follows: false,
+                    packs: None,
+                    as_of: db.as_of(),
+                    rooms: vec![ObservedRoom {
+                        sound: sound.map(|value| value.map(str::to_owned)),
+                        ..joined(ROOM, vec![])
+                    }],
+                })
+                .await
+                .unwrap();
+            assert_eq!(db.room().await.sound.as_deref(), expected, "{sound:?}");
+            let events = db.events_of(entry);
+            assert_eq!(
+                events.iter().any(|event| match event {
+                    ServerEvent::RoomsChanged(change) => change.rooms.contains(&id),
+                    _ => false,
+                }),
+                changed,
+                "{sound:?}: {events:?}"
+            );
+        }
+    }
+}
+
 mod room_tags {
     use super::*;
     use crate::{
@@ -1282,6 +1349,7 @@ mod room_tags {
                     bridge: None,
                     children: vec![],
                     space_order: None,
+                    sound: None,
                     tags: Some(tags.iter().map(|t| t.to_string()).collect()),
                     topic: None,
                     alias: None,
@@ -1622,6 +1690,7 @@ mod space_order {
                     bridge: None,
                     children: vec![],
                     space_order: Some(order.map(Into::into)),
+                    sound: None,
                     tags: None,
                     topic: None,
                     alias: None,
@@ -2558,6 +2627,7 @@ mod query {
             bridge: None,
             children: vec![],
             space_order: None,
+            sound: None,
             tags: None,
             topic: None,
             alias: None,

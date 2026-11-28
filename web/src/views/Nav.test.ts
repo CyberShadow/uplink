@@ -69,6 +69,7 @@ describe('roomTree', () => {
     direct: false,
     latest: null,
     avatar: null,
+    sound: null,
     bridge: null,
     children: [],
     topic: null,

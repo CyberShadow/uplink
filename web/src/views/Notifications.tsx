@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import type { CalendarEvent, Unseen, Urgency } from '../generated/protocol'
 import { useServices } from '../context'
-import { displayName, shown } from '../matrix'
+import { displayName, mxcPath, shown } from '../matrix'
 import { before } from '../items'
 import { chime } from '../sounds'
 import { Icon } from './Icon'
@@ -134,6 +134,20 @@ function shownOf(unseen: Unseen): { title: string; body: string; path: string } 
   }
 }
 
+/** The room's sound as Element sets it. Uplink's sound plays if there
+ * is no URI of the Matrix spec's shape. */
+function soundOf(unseen: Unseen): string | null {
+  switch (unseen.kind) {
+    case 'message': {
+      const path = unseen.sound === null ? null : mxcPath(unseen.sound)
+      return path && `/api/rooms/${unseen.room}/sound/${path}`
+    }
+    case 'mail':
+    case 'invite':
+      return null
+  }
+}
+
 /** One per `tag`: a later one replaces it. */
 function notify(
   urgency: Urgency,
@@ -144,7 +158,7 @@ function notify(
 ): Notification {
   const { title, body, path } = shownOf(unseen)
   const notification = new Notification(title, { body, tag, icon: ICON, ...options(urgency) })
-  if (urgency === 'interrupting' && !quietly) chime(null)
+  if (urgency === 'interrupting' && !quietly) chime(soundOf(unseen))
   notification.onclick = () => {
     window.focus()
     route(path)

@@ -14,6 +14,7 @@ use crate::{
     follows::{self, Evaluator, Follows, FollowsSeen},
     image_packs, markdown,
     membership::Memberships,
+    notification_sound,
     pins::Pins,
     reconciler::{self, Homeserver, Kind, Rooms},
     room_tags::{self, Tags},
@@ -528,6 +529,7 @@ impl Syncer {
             bridge: bridge(&room).await?,
             children: space_children(&room).await?,
             space_order: data.space_order,
+            sound: data.sound,
             tags: data.tags,
             topic: room.topic().filter(|t| !t.trim().is_empty()),
             alias: room.canonical_alias().map(|a| a.to_string()),
@@ -693,6 +695,7 @@ async fn space_children(room: &Room) -> Result<Vec<SpaceChild>> {
 struct AccountData {
     tags: Option<Vec<String>>,
     space_order: Option<Option<String>>,
+    sound: Option<Option<String>>,
 }
 
 /// When the room was created, by its `m.room.create` as the client's store
@@ -722,6 +725,7 @@ impl AccountData {
         let mut data = Self {
             tags: first.then(Vec::new),
             space_order: first.then_some(None),
+            sound: first.then_some(None),
         };
         for raw in account_data {
             let event: serde_json::Value = serde_json::from_str(raw.json().get())?;
@@ -730,6 +734,9 @@ impl AccountData {
                 Some("m.tag") => data.tags = Some(room_tags::parse(content)?),
                 Some(space_order::EVENT_TYPE) => {
                     data.space_order = Some(space_order::parse(content));
+                }
+                Some(notification_sound::EVENT_TYPE) => {
+                    data.sound = Some(notification_sound::parse(content));
                 }
                 _ => {}
             }

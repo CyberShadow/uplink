@@ -38,7 +38,7 @@ use uplink_tx_log::{Applied, Inverse, Observation, Observed, Op};
 use crate::{
     html, image_packs,
     membership::{self, parse_desired, parse_membership},
-    outbox, pins, room_tags, send,
+    notification_sound, outbox, pins, room_tags, send,
     service::ConfiguredAccount,
     space_order,
 };
@@ -105,6 +105,8 @@ pub struct ObservedRoom {
     /// Its MSC3230 order among the top-level spaces (`None` if none or
     /// invalid), if the response told it.
     pub space_order: Option<Option<String>>,
+    /// Element's notification sound (`notification_sound`), if the response told it.
+    pub sound: Option<Option<String>>,
     /// Its tags (`m.tag`), as the homeserver has them, if the response
     /// told them.
     pub tags: Option<Vec<String>>,
@@ -356,6 +358,10 @@ impl Observation for Synced {
                 Some(order) => space_order::observe(tx, id, order.clone(), self.as_of)?,
                 None => false,
             };
+            let sounded = match &room.sound {
+                Some(sound) => notification_sound::observe(tx, id, sound.as_deref())?,
+                None => false,
+            };
             let pinned = pins::observe(tx, id, &room.pinned, self.as_of)?;
             let changed = set_children(tx, id, &room.children)?
                 || upserted
@@ -363,6 +369,7 @@ impl Observation for Synced {
                 || tagged
                 || invited
                 || ordered
+                || sounded
                 || pinned;
             let positions = synced_positions(tx, id, room.events.len())?;
             let inserted = insert_events(tx, id, &room.events, &positions)?;
@@ -1512,7 +1519,7 @@ pub fn rooms(
                     p.id, p.sender, p.sender_name, p.type,
                     coalesce(json_extract(pe.raw_json, '$.content.\"m.new_content\".msgtype'), p.msgtype),
                     coalesce(json_extract(pe.raw_json, '$.content.\"m.new_content\".body'), p.body),
-                    {HISTORY_SINCE}, {fetched}, r.created, r.bridge_name, r.bridge_icon
+                    {HISTORY_SINCE}, {fetched}, r.created, r.bridge_name, r.bridge_icon, r.sound
              FROM {rooms} r
              -- Its preview: its latest message, and that's latest edit.
              LEFT JOIN matrix_event p ON p.id = (
@@ -1597,6 +1604,7 @@ pub fn rooms(
                     pinned: serde_json::from_str(&r.get::<_, String>(17)?)
                         .expect("pinned is a JSON array of strings"),
                     space_order: r.get(21)?,
+                    sound: r.get(40)?,
                     tags: serde_json::from_str(&r.get::<_, String>(22)?)
                         .expect("json_group_array makes an array of strings"),
                     direct: r.get(23)?,

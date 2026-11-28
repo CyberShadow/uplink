@@ -1087,6 +1087,75 @@ async fn rooms_are_tagged_as_other_clients_tag_them() {
     assert_eq!(room.tags, ["m.lowpriority"]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rooms_element_sound_is_seen_and_served() {
+    use matrix_sdk::ruma::{
+        events::{AnyRoomAccountDataEventContent, RoomAccountDataEventType},
+        serde::Raw,
+    };
+    use uplink_protocol::ErrorCode;
+
+    // Eight-bit mono PCM at 8 kHz, with four samples.
+    const WAV: &[u8] = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\
+        \x40\x1f\0\0\x01\0\x08\0data\x04\0\0\0\x80\x90\x80\x70";
+    let dir = tempfile::tempdir().unwrap();
+    let homeserver = Homeserver::start(dir.path()).await;
+    let alice_phone = homeserver.register(dir.path(), "alice").await;
+    let room = alice_phone.create_room(Default::default()).await.unwrap();
+    let url = alice_phone
+        .media()
+        .upload(&"audio/wav".parse().unwrap(), WAV.to_vec(), None)
+        .await
+        .unwrap()
+        .content_uri
+        .to_string();
+    let set_sound = |setting: serde_json::Value| {
+        let room = room.clone();
+        async move {
+            room.set_account_data_raw(
+                RoomAccountDataEventType::from("im.vector.web.settings"),
+                Raw::<AnyRoomAccountDataEventContent>::from_json_string(
+                    json!({ "notificationSound": setting }).to_string(),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        }
+    };
+    set_sound(json!({
+        "url": url, "name": "ding.wav", "type": "audio/wav", "size": WAV.len()
+    }))
+    .await;
+
+    let uplink = Uplink::new(&homeserver);
+    let _sync = uplink.pair_and_sync().await;
+    let synced = eventually("uplink to see the room's sound", || async {
+        uplink
+            .room(room.room_id())
+            .await
+            .filter(|r| r.sound.as_deref() == Some(url.as_str()))
+    })
+    .await;
+    let (mime, bytes) = uplink.matrix.sound(synced.id, url).await.unwrap();
+    assert_eq!((mime, bytes.as_slice()), ("audio/wav", WAV));
+    let error = uplink
+        .matrix
+        .sound(synced.id, "mxc://localhost/other".into())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+
+    set_sound(serde_json::Value::Null).await;
+    eventually("uplink to see the room's sound cleared", || async {
+        uplink
+            .room(room.room_id())
+            .await
+            .filter(|r| r.sound.is_none())
+    })
+    .await;
+}
+
 /// A plain message.
 /// A key no other send of the tests has.
 fn key() -> String {

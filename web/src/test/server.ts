@@ -619,6 +619,7 @@ export class FakeServer implements Requester, Subscriber, Blobs {
       direct: false,
       latest: null,
       avatar: null,
+      sound: null,
       bridge: null,
       children: [],
       topic: null,

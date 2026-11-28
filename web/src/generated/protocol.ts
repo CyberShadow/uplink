@@ -508,7 +508,11 @@ export type Of = "items" | "unseen";
 /**
  * A message unseen (SPEC §5.7, §12.15), as a notification shows it.
  */
-export type Unseen = { "kind": "mail", conversation: ItemKey, entry: Entry, } | { "kind": "message", room: RoomId, name: string, event: RoomEvent, } | { "kind": "invite", room: RoomId, name: string, invitation: Invitation, };
+export type Unseen = { "kind": "mail", conversation: ItemKey, entry: Entry, } | { "kind": "message", room: RoomId, name: string, 
+/**
+ * Its room's notification sound (`Room::sound`), if any, as a notification plays it.
+ */
+sound: string | null, event: RoomEvent, } | { "kind": "invite", room: RoomId, name: string, invitation: Invitation, };
 
 /**
  * An invitation to a room (SPEC §9.5): of the stripped `m.room.member`
@@ -1166,6 +1170,11 @@ joined_members: number,
  * (MSC3230): its `order`, as asked for if being changed.
  */
 space_order: string | null, 
+/**
+ * `mxc://server/media`: the room's notification sound as Element sets it
+ * (SPEC §9.5). Served at `/api/rooms/{id}/sound/{server}/{media}`.
+ */
+sound: string | null, 
 /**
  * Its tags (`m.tag`: `m.favourite`, `m.lowpriority`, the user's own
  * `u.*`), as asked for if being changed, in order.
@@ -1857,4 +1866,4 @@ export type CalendarChanged = { account: string, };
 export const ROOM_UNREAD_COUNTED = 1000
 
 /** Of these types: what `Hello` says the client speaks. */
-export const PROTOCOL_VERSION = "03e5b54211c08d8f"
+export const PROTOCOL_VERSION = "aa18bb691cbe5a8a"

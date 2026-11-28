@@ -97,10 +97,41 @@ pub fn image_type(image: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// The media type of a notification sound (SPEC §9.8), by its signature.
+pub fn audio_type(audio: &[u8]) -> Option<&'static str> {
+    match audio {
+        [b'O', b'g', b'g', b'S', ..] => Some("audio/ogg"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'A', b'V', b'E', ..] => Some("audio/wav"),
+        [b'I', b'D', b'3', ..] | [0xff, 0xe0..=0xff, ..] => Some("audio/mpeg"),
+        [b'f', b'L', b'a', b'C', ..] => Some("audio/flac"),
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => Some("audio/mp4"),
+        [0x1a, 0x45, 0xdf, 0xa3, ..] => Some("audio/webm"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn notification_audio_is_identified_by_signature() {
+        let cases: &[(&[u8], Option<&str>)] = &[
+            (b"OggS\0", Some("audio/ogg")),
+            (b"RIFF\0\0\0\0WAVE", Some("audio/wav")),
+            (b"ID3\x04", Some("audio/mpeg")),
+            (b"\xff\xfb\x90\x64", Some("audio/mpeg")),
+            (b"fLaC\0", Some("audio/flac")),
+            (b"\0\0\0\x18ftypM4A ", Some("audio/mp4")),
+            (b"\x1a\x45\xdf\xa3", Some("audio/webm")),
+            (b"\x89PNG\r\n\x1a\n", None),
+            (b"plain text", None),
+        ];
+        for &(bytes, expected) in cases {
+            assert_eq!(audio_type(bytes), expected, "{bytes:?}");
+        }
+    }
 
     #[test]
     fn media_are_found_where_events_name_them() {

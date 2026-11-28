@@ -606,6 +606,10 @@ fn build_app(state: AppState) -> Router {
             get(room_avatar_handler),
         )
         .route(
+            "/api/rooms/:room/sound/:server/:media",
+            get(room_sound_handler),
+        )
+        .route(
             "/api/rooms/:room/emotes/:server/:media",
             get(pack_image_handler),
         )
@@ -762,6 +766,43 @@ async fn room_avatar_handler(
             .into_response(),
         Err(e) if e.code == ErrorCode::NotFound => {
             (StatusCode::NOT_FOUND, e.message).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, e.message).into_response(),
+    }
+}
+
+/// The room's current notification sound `mxc://server/media` (SPEC §9.8).
+async fn room_sound_handler(
+    State(state): State<AppState>,
+    extract::Path((room, server, media)): extract::Path<(i64, String, String)>,
+) -> Response {
+    match state
+        .services
+        .matrix
+        .sound(
+            uplink_protocol::matrix::RoomId(room),
+            format!("mxc://{server}/{media}"),
+        )
+        .await
+    {
+        Ok((mime, audio)) => (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::CONTENT_SECURITY_POLICY, "sandbox"),
+                (
+                    header::CACHE_CONTROL,
+                    "private, max-age=31536000, immutable",
+                ),
+            ],
+            audio,
+        )
+            .into_response(),
+        Err(e) if e.code == ErrorCode::NotFound => {
+            (StatusCode::NOT_FOUND, e.message).into_response()
+        }
+        Err(e) if e.code == ErrorCode::Invalid => {
+            (StatusCode::BAD_REQUEST, e.message).into_response()
         }
         Err(e) => (StatusCode::BAD_GATEWAY, e.message).into_response(),
     }

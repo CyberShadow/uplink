@@ -133,6 +133,9 @@ pub struct Room {
     /// Of a space, where the user puts it among the top-level spaces
     /// (MSC3230): its `order`, as asked for if being changed.
     pub space_order: Option<String>,
+    /// `mxc://server/media`: the room's notification sound as Element sets it
+    /// (SPEC §9.5). Served at `/api/rooms/{id}/sound/{server}/{media}`.
+    pub sound: Option<String>,
     /// Its tags (`m.tag`: `m.favourite`, `m.lowpriority`, the user's own
     /// `u.*`), as asked for if being changed, in order.
     pub tags: Vec<String>,

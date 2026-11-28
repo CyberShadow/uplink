@@ -8,16 +8,27 @@ import DEFAULT_SOUND from './assets/notification.wav'
 
 const players = new Map<string, HTMLAudioElement>()
 
+function failed(sound: string, player: HTMLAudioElement, error: DOMException | MediaError) {
+  // A rejection and an error event can both report the same failure.
+  if (players.get(sound) !== player) return
+  players.delete(sound)
+  if (sound === DEFAULT_SOUND) throw error
+  chime(null)
+}
+
 export function chime(url: string | null) {
   const sound = url ?? DEFAULT_SOUND
   let player = players.get(sound)
-  if (player === undefined) players.set(sound, (player = new Audio(sound)))
+  if (player === undefined) {
+    const audio = new Audio(sound)
+    audio.addEventListener('error', () => failed(sound, audio, audio.error!), { once: true })
+    players.set(sound, (player = audio))
+  }
   if (!player.paused) return
-  player.play().catch((error: DOMException) => {
+  const audio = player
+  audio.play().catch((error: DOMException) => {
     // The browser can block playback until the user interacts.
     if (error.name === 'NotAllowedError') return
-    if (url === null || error.name !== 'NotSupportedError') throw error
-    players.delete(sound)
-    chime(null)
+    failed(sound, audio, error)
   })
 }

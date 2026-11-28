@@ -124,7 +124,7 @@ pub enum Notice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Urgency {
-    /// It stays until dismissed, with uplink's sound.
+    /// It stays until dismissed, with uplink's sound, or its room's.
     Interrupting,
     /// It goes by, silently.
     Quiet,
@@ -975,6 +975,8 @@ pub enum Unseen {
     Message {
         room: RoomId,
         name: String,
+        /// Its room's notification sound (`Room::sound`), if any, as a notification plays it.
+        sound: Option<String>,
         event: Box<matrix::RoomEvent>,
     },
     /// A room's invitation.

@@ -90,6 +90,7 @@ impl Db {
                         bridge: None,
                         children: vec![],
                         space_order: None,
+                        sound: None,
                         tags: None,
                         topic: None,
                         alias: None,

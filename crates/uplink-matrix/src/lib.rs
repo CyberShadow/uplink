@@ -13,6 +13,7 @@ pub mod image_packs;
 pub mod markdown;
 pub mod media;
 pub mod membership;
+pub mod notification_sound;
 pub mod outbox;
 pub mod pins;
 pub mod preview;
