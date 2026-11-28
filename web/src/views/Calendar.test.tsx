@@ -2,6 +2,7 @@ import { signal } from '@preact/signals'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import DEFAULT_SOUND from '../assets/notification.wav'
 import { Client } from '../stores/client'
 import { FakeServer } from '../test/server'
 import { App } from './App'
@@ -285,6 +286,11 @@ describe('calendar', () => {
       }
       close() {}
     }
+    const played: string[] = []
+    const defaultPath = new URL(DEFAULT_SOUND, document.baseURI).pathname
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) {
+      played.push(new URL(this.src).pathname)
+    })
     vi.stubGlobal('Notification', FakeNotification)
     // Tuesday 09:52 here: Standup's reminder (15 min) is due, Lunch's
     // (5 min) is not, Review has none.
@@ -305,15 +311,18 @@ describe('calendar', () => {
         tag: 'event-1',
         icon: '/logo-192.png',
         requireInteraction: true,
-        silent: false,
+        silent: true,
       })
+      expect(played).toEqual([defaultPath])
       // Not again, as the calendar changes.
       server.calendarSynced('work')
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(shown).toHaveLength(1)
+      expect(played).toEqual([defaultPath])
       shown[0].onclick!()
       expect(location.pathname).toBe('/calendar/week/2026-11-10/1')
     } finally {
+      play.mockRestore()
       vi.unstubAllGlobals()
     }
   })

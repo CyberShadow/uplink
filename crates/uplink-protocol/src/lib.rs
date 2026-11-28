@@ -124,7 +124,7 @@ pub enum Notice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Urgency {
-    /// It stays until dismissed, with the system's sound.
+    /// It stays until dismissed, with uplink's sound.
     Interrupting,
     /// It goes by, silently.
     Quiet,

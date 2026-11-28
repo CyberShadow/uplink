@@ -3,12 +3,14 @@
 // conversation or room, which a click opens (a room at its message, in
 // its thread if of one), taken back once it is not;
 // and reminders of events (SPEC §10.2), as Outlook's, which a click opens.
+// The page plays uplink's sound for interrupting news and reminders.
 
 import { useEffect, useRef, useState } from 'preact/hooks'
 import type { CalendarEvent, Unseen, Urgency } from '../generated/protocol'
 import { useServices } from '../context'
 import { displayName, shown } from '../matrix'
 import { before } from '../items'
+import { chime } from '../sounds'
 import { Icon } from './Icon'
 import { roomEventPath, roomPath } from './Room'
 import { calendarPath, defaultView } from './Calendar'
@@ -22,13 +24,14 @@ import styles from './Nav.module.css'
 const ICON = '/logo-192.png'
 
 /** How a notification calls for the user: interrupting, as what needs
- * the user, it stays until dismissed, with the system's sound; quiet, as
- * what is to be kept up with, it goes by, silently. One of what came
- * before, as an edit, is silent either way. */
-function options(urgency: Urgency, quietly: boolean): NotificationOptions {
+ * the user, it stays until dismissed. The page plays uplink's sound and
+ * the notification itself is silent so the system's sound does not play
+ * too. Quiet goes by silently, as does one of what came before, edited
+ * or standing again. */
+function options(urgency: Urgency): NotificationOptions {
   switch (urgency) {
     case 'interrupting':
-      return { requireInteraction: true, silent: quietly }
+      return { requireInteraction: true, silent: true }
     case 'quiet':
       return { requireInteraction: false, silent: true }
   }
@@ -140,7 +143,8 @@ function notify(
   route: (path: string) => void,
 ): Notification {
   const { title, body, path } = shownOf(unseen)
-  const notification = new Notification(title, { body, tag, icon: ICON, ...options(urgency, quietly) })
+  const notification = new Notification(title, { body, tag, icon: ICON, ...options(urgency) })
+  if (urgency === 'interrupting' && !quietly) chime(null)
   notification.onclick = () => {
     window.focus()
     route(path)
@@ -185,8 +189,9 @@ function notifyOf(event: CalendarEvent, route: (path: string) => void) {
     body,
     tag: `event-${event.id}`,
     icon: ICON,
-    ...options('interrupting', false),
+    ...options('interrupting'),
   })
+  chime(null)
   notification.onclick = () => {
     window.focus()
     route(calendarPath(defaultView(), date(new Date(event.start)), event.id))

@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/pre
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Badges, Entry, Marks, MemberState, RoomEvent, Unseen } from '../generated/protocol'
+import DEFAULT_SOUND from '../assets/notification.wav'
 import { Client } from '../stores/client'
 import { conversationKey, PAGE } from '../stores/mail'
 import { TIMELINE_PAGE } from '../stores/matrix'
@@ -1424,6 +1425,12 @@ describe('matrix', () => {
         this.closes++
       }
     }
+    const played: string[] = []
+    const defaultPath = new URL(DEFAULT_SOUND, document.baseURI).pathname
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) {
+      played.push(new URL(this.src).pathname)
+    })
+    const paused = vi.spyOn(HTMLMediaElement.prototype, 'paused', 'get').mockReturnValue(true)
     vi.stubGlobal('Notification', FakeNotification)
     try {
       server.addAccount('a')
@@ -1450,6 +1457,8 @@ describe('matrix', () => {
         silent: true,
       })
 
+      expect(played).toEqual([])
+
       // Of an interrupting bucket's: it stays until dismissed, with sound.
       const mail = (entry: Entry): Unseen => ({ kind: 'mail', conversation: 'a-t1', entry })
       const rent = server.deliver('a', 'Rent', ['INBOX', 'UNREAD'], 't1')
@@ -1461,22 +1470,27 @@ describe('matrix', () => {
         tag: 'mail-a-t1',
         icon: '/logo-192.png',
         requireInteraction: true,
-        silent: false,
+        silent: true,
       })
+
+      expect(played).toEqual([defaultPath])
 
       // A reply replaces it, as news; edited, it is shown again, quietly.
       const reply = server.deliver('a', 'Re: Rent', ['INBOX', 'UNREAD'], 't1')
       server.unseen('interrupting', [mail(rent), mail(reply)])
       await waitFor(() => expect(shown).toHaveLength(3))
-      expect([shown[2].title, shown[2].options.tag, shown[2].options.silent]).toEqual(['Bob: Re: Rent', 'mail-a-t1', false])
+      expect([shown[2].title, shown[2].options.tag, shown[2].options.silent]).toEqual(['Bob: Re: Rent', 'mail-a-t1', true])
+      expect(played).toEqual([defaultPath, defaultPath])
       server.unseen('interrupting', [mail(rent), mail({ ...reply, snippet: 'Edited' })])
       await waitFor(() => expect(shown).toHaveLength(4))
       expect([shown[3].options.body, shown[3].options.silent]).toEqual(['Edited', true])
+      expect(played).toHaveLength(2)
       // Seen: the conversation's message before stands again, quietly;
       // then none does, and it is taken back.
       server.unseen('interrupting', [mail(rent)])
       await waitFor(() => expect(shown).toHaveLength(5))
       expect([shown[4].title, shown[4].options.silent]).toEqual(['Bob: Rent', true])
+      expect(played).toHaveLength(2)
       server.unseen('interrupting', [])
       await waitFor(() => expect(shown[4].closes).toBe(1))
       // Of the room: what was unseen as the page opened is not told of.
@@ -1520,11 +1534,30 @@ describe('matrix', () => {
         tag: `room-${party.id}`,
         icon: '/logo-192.png',
         requireInteraction: true,
-        silent: false,
+        silent: true,
       })
+      expect(played).toEqual([defaultPath, defaultPath, defaultPath])
       shown[7].onclick!()
       await waitFor(() => expect(location.pathname).toBe(`/rooms/${party.id}`))
+
+      // Two new conversations in the same window update share one chime.
+      played.length = 0
+      play.mockImplementation(async function (this: HTMLMediaElement) {
+        played.push(new URL(this.src).pathname)
+        paused.mockReturnValue(false)
+      })
+      const bills = server.deliver('a', 'Bills', ['INBOX', 'UNREAD'], 't2')
+      const receipts = server.deliver('a', 'Receipts', ['INBOX', 'UNREAD'], 't3')
+      server.unseen('interrupting', [
+        { kind: 'mail', conversation: 'a-t2', entry: bills },
+        { kind: 'mail', conversation: 'a-t3', entry: receipts },
+      ])
+      await waitFor(() => expect(shown).toHaveLength(10))
+      expect(shown.slice(8).map(({ title }) => title).sort()).toEqual(['Bob: Bills', 'Bob: Receipts'])
+      expect(played).toEqual([defaultPath])
     } finally {
+      paused.mockRestore()
+      play.mockRestore()
       vi.unstubAllGlobals()
     }
   })

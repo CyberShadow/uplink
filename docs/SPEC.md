@@ -5006,11 +5006,21 @@ What comes into a bucket is notified of as its badge says
 (`Urgency`), as freedesktop's urgencies and Android's channels'
 importance tell apart what interrupts from what goes by: of an `alert`
 bucket's, as what needs the user, the notification interrupts: it stays
-until dismissed, with the system's sound (`requireInteraction`); of a
-`count` bucket's, quietly: it goes by, silently (`silent`). A `dot`
+until dismissed (`requireInteraction`) and the page plays uplink's own
+sound (`notification.wav`). The notification itself is `silent`, since
+uplink, like Element, Cinny and Element X, ships its own sound: the
+system's is often none (Firefox on Linux with dunst, for example). Of a
+`count` bucket's, it goes by quietly, without a sound. A `dot`
 bucket's (Unread), as what is to be kept up with when the user comes to
 it, and an unbadged one's (Backlog, Unsorted, Other) are not notified
-of. Reminders of events (§10.2) interrupt.
+of. Reminders of events (§10.2) interrupt and sound the same.
+
+Urgency decides whether it sounds, regardless of the push rules'
+`sound` tweak. One shown again, as of an edit or a message standing
+again, plays none. A sound already playing is allowed to finish, so a
+burst sounds once, as Element throttles its own after stacked sounds.
+Until the user has interacted with the page, the browser may block
+playback and the notification goes without a sound.
 
 What is notified of is messages (§5.7): mail's entries, a room's
 messages and invitations; to-dos and events have none, so are not
