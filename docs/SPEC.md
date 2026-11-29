@@ -3468,7 +3468,9 @@ which a verified device gives.
   after the fully-read marker alike), counted up to 1,000
   (`ROOM_UNREAD_COUNTED`; shown as `999+`): an exact count walks every
   one, tens of thousands in a busy room never read, on each list of
-  rooms. The homeserver's notification counts are not used, since they
+  rooms. Nor is a room walked whose newest event is not news (by the
+  index of its events' times): it has none unread, however much history
+  is after its marker. The homeserver's notification counts are not used, since they
   could not follow an undo. Of those, of the main timeline and threads,
   a room counts those that notify (`notifying`) and highlight
   (`highlighted`: mention the account, or a keyword), by the account's

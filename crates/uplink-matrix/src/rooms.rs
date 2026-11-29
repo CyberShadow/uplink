@@ -1498,9 +1498,13 @@ pub fn rooms(
     let sql = format!(
             "SELECT r.id, r.account_id, r.room_id, r.name, r.encrypted, r.membership,
                     -- Of the main timeline, and of threads followed, so
-                    -- far.
-                    (SELECT count(*) FROM (SELECT 1 FROM matrix_event e
-                     WHERE {unread} AND ({MAIN} OR {followed}) LIMIT {counted})),
+                    -- far. None of a room whose newest is not news, found
+                    -- without walking its history after the marker.
+                    CASE WHEN (SELECT max(ts) FROM matrix_event e WHERE e.room = r.id)
+                              >= r.news_since
+                    THEN (SELECT count(*) FROM (SELECT 1 FROM matrix_event e
+                          WHERE {unread} AND ({MAIN} OR {followed}) LIMIT {counted}))
+                    ELSE 0 END,
                     (SELECT max(ts) FROM matrix_event e WHERE e.room = r.id),
                     r.read_up_to, r.desired, r.membership_field, r.space, r.avatar,
                     -- In the space's order: by `order`, those without last.

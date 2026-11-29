@@ -3476,6 +3476,67 @@ async fn listing_rooms_costs_as_the_rooms_not_their_history() {
     );
 }
 
+/// A room all of whose messages are history, sent before uplink began to
+/// sync the account, is listed without walking them for its unread ones:
+/// as much however many.
+#[tokio::test]
+async fn listing_rooms_costs_no_more_with_unread_history_before_the_news() {
+    use uplink_storage::work::Work;
+
+    async fn work_of(messages: usize) -> u64 {
+        // Since after `message`s are sent.
+        let db = Db::news_since(1_700_000_000_001);
+        db.sync_events(
+            (0..messages)
+                .map(|m| message(&format!("$e{m}"), "@bob:x"))
+                .collect(),
+            &[],
+        )
+        .await;
+        uplink_storage::open(db._dir.path()).unwrap();
+        let mut conn = uplink_storage::open_reader(db._dir.path()).unwrap();
+        let work = Work::default();
+        work.count_on(&conn);
+        let tx = conn.transaction().unwrap();
+        let (steps, listed) = work.of(|| crate::rooms::rooms(&tx, &account(), None).unwrap());
+        let [room] = &listed[..] else { panic!() };
+        assert!(room.read_up_to.is_none());
+        assert_eq!((room.unread, room.notifying, room.highlighted), (0, 0, 0));
+        steps
+    }
+
+    let (short, long) = (work_of(256).await, work_of(4096).await);
+    assert!(
+        long < 2 * short,
+        "of 256 messages before the news {short} VM steps, of 4096 {long}"
+    );
+}
+
+/// Unread are the messages sent since uplink began to sync the account,
+/// from that millisecond on, wherever in the timeline its newest is: none
+/// of a room whose newest was sent before, nor of an account not synced.
+#[tokio::test]
+async fn unread_messages_are_those_sent_since_the_news() {
+    let since = 1_700_000_000_000;
+    let db = Db::news_since(since);
+    let sent = |id: &str, ts: i64| ObservedEvent {
+        ts,
+        ..message(id, "@bob:x")
+    };
+    db.sync_events(vec![sent("$1", since - 1)], &[]).await;
+    assert_eq!(db.room().await.unread, 0);
+    // The room's newest, before older ones in the timeline.
+    db.sync_events(vec![sent("$2", since), sent("$3", since - 1)], &[])
+        .await;
+    assert_eq!(db.room().await.unread, 1);
+    let mut conn = uplink_storage::open(db._dir.path()).unwrap();
+    conn.execute("UPDATE account SET news_since = NULL", [])
+        .unwrap();
+    let tx = conn.transaction().unwrap();
+    let listed = crate::rooms::rooms(&tx, &account(), None).unwrap();
+    assert_eq!(listed[0].unread, 0);
+}
+
 /// Searching rooms' messages by their sender works through the senders
 /// it names, and their messages, by their index: as much however many
 /// messages others sent.
