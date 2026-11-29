@@ -642,6 +642,9 @@ pub fn count(
     if matches!(condition, Condition::Const(false)) {
         return Ok(0);
     }
+    if let Some(count) = kept_count(tx, &scope, &condition)? {
+        return Ok(count);
+    }
     let Some(Newest {
         from, condition, ..
     }) = newest(tx, &scope, condition, None)?
@@ -654,6 +657,45 @@ pub fn count(
         |r| r.get(0),
     )?;
     Ok(count as u64)
+}
+
+/// How many conversations a query of one label lists, as kept counted of
+/// the label (V0017), so not by going through them: of the normal scope,
+/// where the condition is a label alone, or with an account, that leaves
+/// one label. `None` of any other, to be counted.
+///
+/// The kept count is of the conversations with an entry that has the
+/// label and is in neither Trash nor Spam, as the list's are. It is not
+/// of several labels: a conversation may have more than one of them.
+fn kept_count(tx: &Transaction, scope: &ListScope, condition: &Condition) -> Result<Option<u64>> {
+    // The normal scope, as `compile` has it: every Trash and Spam
+    // excepted. Not that of a list of either, or of `in:anywhere` (whose
+    // term may be folded out of the condition, but not out of the scope).
+    match scope {
+        ListScope::Except { labels } if !labels.is_empty() => {}
+        _ => return Ok(None),
+    }
+    let (labels, account) = match condition {
+        Condition::Label(labels) => (labels, None),
+        Condition::And(all) => match all.as_slice() {
+            [Condition::Label(labels), Condition::Account(account)]
+            | [Condition::Account(account), Condition::Label(labels)] => (labels, Some(account)),
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    let counts: Vec<i64> = tx
+        .prepare(&format!(
+            "SELECT conversations FROM label
+             WHERE id IN ({}) AND account_id = coalesce(?1, account_id)",
+            ids(labels)
+        ))?
+        .query_map([account], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(match counts[..] {
+        [count] => Some(count as u64),
+        _ => None,
+    })
 }
 
 /// A conversation `query` lists, where it is, as the nav links to it

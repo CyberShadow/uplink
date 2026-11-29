@@ -2876,16 +2876,27 @@ fn list(
     after: Option<uplink_protocol::mail::ListPosition>,
     limit: u32,
 ) -> crate::query::Page {
-    let accounts = ["a", "b"].map(|id| crate::query::ConfiguredAccount {
+    let query = uplink_query::parse(query, 0).unwrap();
+    let tx = conn.transaction().unwrap();
+    let unknown = crate::query::Unknown::Refuse;
+    crate::query::conversations(&tx, &accounts_a_b(), &query, unknown, after, limit).unwrap()
+}
+
+/// How many conversations `query` lists, with accounts `a` and `b`.
+fn count(conn: &mut Connection, query: &str) -> u64 {
+    let query = uplink_query::parse(query, 0).unwrap();
+    let tx = conn.transaction().unwrap();
+    let unknown = crate::query::Unknown::Refuse;
+    crate::query::count(&tx, &accounts_a_b(), &query, unknown).unwrap()
+}
+
+fn accounts_a_b() -> [crate::query::ConfiguredAccount; 2] {
+    ["a", "b"].map(|id| crate::query::ConfiguredAccount {
         id: id.into(),
         address: format!("{id}@x"),
         identities: own(&format!("{id}@x")),
         provider: uplink_protocol::mail::MailProvider::Gmail,
-    });
-    let query = uplink_query::parse(query, 0).unwrap();
-    let tx = conn.transaction().unwrap();
-    let unknown = crate::query::Unknown::Refuse;
-    crate::query::conversations(&tx, &accounts, &query, unknown, after, limit).unwrap()
+    })
 }
 
 /// Fills an empty database with `messages` messages over accounts `a` and
@@ -3453,6 +3464,114 @@ fn large_lists_of_any_scope_walk_in_order() {
         }
         assert_eq!(listed.len(), expected.len(), "{query}");
         assert_eq!(listed, expected, "{query}");
+    }
+}
+
+/// A label's conversations are counted by its kept count (V0017) where
+/// that is the query's: its work is the same however many they are
+/// (SPEC §4.2).
+#[test]
+fn counting_a_large_label_does_not_walk_its_conversations() {
+    use uplink_storage::work::Work;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = uplink_storage::open(dir.path()).unwrap();
+    fill(&mut conn, 10_000, |id| Some(format!("t{id}")));
+    let work = Work::default();
+    work.count_on(&conn);
+    let (steps, counted) = work.of(|| count(&mut conn, "account:a label:INBOX"));
+    // Account a has the 5,000 even ids, the 200 multiples of 50 in Trash.
+    assert_eq!(counted, 4_800);
+    assert!(steps < 1_000, "{steps} steps");
+}
+
+/// A label's conversations are counted as they are listed, whether by its
+/// kept count or not.
+#[test]
+fn label_counts_agree_with_the_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = uplink_storage::open(dir.path()).unwrap();
+    conn.execute_batch(
+        "INSERT INTO account (id, kind) VALUES ('a', 'gmail'), ('b', 'gmail');
+         INSERT INTO label (account_id, external_id, name, system)
+         SELECT a.id, l.value, l.value, 1 FROM account a,
+           json_each('[\"INBOX\", \"TRASH\", \"SPAM\", \"Work\"]') l;
+         INSERT INTO label (account_id, external_id, name, system)
+         VALUES ('a', 'Hidden', 'Hidden', 0),
+                ('a', 'Twin1', 'Twin', 0), ('a', 'Twin2', 'twin', 0);",
+    )
+    .unwrap();
+    // Oldest first.
+    let entries: &[(&str, Option<&str>, &[&str])] = &[
+        // Two entries of a thread with the label.
+        ("a", Some("t1"), &["Work", "INBOX"]),
+        ("a", Some("t1"), &["Work"]),
+        // The thread's newest kept entry lacks it.
+        ("a", Some("t2"), &["Work"]),
+        ("a", Some("t2"), &["INBOX"]),
+        // Only an entry in Trash has it, of a thread otherwise kept.
+        ("a", Some("t3"), &["Work", "TRASH"]),
+        ("a", Some("t3"), &["INBOX"]),
+        // Only entries in Spam and Trash have it.
+        ("a", None, &["Hidden", "SPAM"]),
+        ("a", Some("t4"), &["Hidden", "TRASH"]),
+        ("a", None, &["Work"]),
+        // Two labels of one name in an account, on one conversation.
+        ("a", Some("t5"), &["Twin1"]),
+        ("a", Some("t5"), &["Twin2"]),
+        // Another account's thread of the same id, and label of the name.
+        ("b", Some("t1"), &["Work"]),
+    ];
+    for (id, (account, thread, labels)) in (1i64..).zip(entries) {
+        conn.execute(
+            "INSERT INTO message (id, message_id, preferred_variant, subject, from_addr,
+                                  to_addrs, cc_addrs, senders, snippet, has_attachments)
+             VALUES (?1, ?1 || '@x', ?1, 's', 's@x', '[]', '[]', '[]', '', 0)",
+            [id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO message_variant (sha256, message, source, size_bytes)
+             VALUES (?1, ?1, ?2, 1)",
+            params![id, account],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO mail_entry (id, account_id, external_id, message, variant,
+                                     received_at, thread_id)
+             VALUES (?1, ?2, ?1, ?1, ?1, ?1 * 1000, ?3)",
+            params![id, account, thread],
+        )
+        .unwrap();
+        for label in *labels {
+            let labelled = conn
+                .execute(
+                    "INSERT INTO entry_label (entry, label, desired, observed)
+                     SELECT ?1, id, 1, 1 FROM label
+                     WHERE account_id = ?2 AND external_id = ?3",
+                    params![id, account, label],
+                )
+                .unwrap();
+            assert_eq!(labelled, 1, "{account} {label}");
+        }
+    }
+    for (query, expected) in [
+        ("account:a label:Work", 3),
+        ("label:Work account:a", 3),
+        ("account:b label:Work", 1),
+        ("label:Work", 4),
+        ("account:a label:Hidden", 0),
+        ("label:Hidden", 0),
+        ("account:b label:Hidden", 0),
+        ("account:a label:Twin", 1),
+        ("label:Twin", 1),
+        // The label alone, once the term false of mail is folded away,
+        // but of the scope `in:anywhere` names.
+        ("account:a (label:Hidden OR (in:anywhere is:room))", 2),
+    ] {
+        let listed = list(&mut conn, query, None, 100).conversations.len();
+        assert_eq!(listed, expected, "{query}");
+        assert_eq!(count(&mut conn, query), expected as u64, "{query}");
     }
 }
 
