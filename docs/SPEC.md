@@ -705,6 +705,13 @@ CREATE TABLE matrix_event (
   pos          INTEGER NOT NULL,     -- where it is in the timeline (V0028, §9.2)
   UNIQUE (room, event_id)
 );
+-- A room's messages not redacted (V0088): by which its preview, the
+-- latest of them in the main timeline (§9.5), is found without walking
+-- the redactions and redacted messages after it. The preview alone says
+-- `redacted = 0`, which implies it: other queries (`NOT redacted`) keep
+-- the sparser indexes, or the times', they find their messages by.
+CREATE INDEX matrix_event_previews ON matrix_event(room, pos)
+  WHERE type IN ('m.room.message', 'm.room.encrypted') AND redacted = 0;
 -- Each sender of an event stored, by each name it was stored with (''
 -- of none), kept by triggers on matrix_event as events are stored or
 -- named (V0083): what `from:` finds senders by (§8.7), of whose messages

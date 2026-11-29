@@ -1526,10 +1526,12 @@ pub fn rooms(
                     {HISTORY_SINCE}, {fetched}, r.created, r.bridge_name, r.bridge_icon, r.sound
              FROM {rooms} r
              -- Its preview: its latest message, and that's latest edit.
+             -- By the index of messages not redacted, which says
+             -- `redacted = 0` for this alone (V0088).
              LEFT JOIN matrix_event p ON p.id = (
-               SELECT e.id FROM matrix_event e
+               SELECT e.id FROM matrix_event e INDEXED BY matrix_event_previews
                WHERE e.room = r.id AND e.type IN ('m.room.message', 'm.room.encrypted')
-                 AND NOT e.redacted AND {LISTED} AND {MAIN}
+                 AND e.redacted = 0 AND {LISTED} AND {MAIN}
                ORDER BY e.pos DESC LIMIT 1)
              LEFT JOIN matrix_event pe ON pe.id = (
                SELECT e.id FROM matrix_event t

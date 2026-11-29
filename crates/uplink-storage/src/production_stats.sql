@@ -69,3 +69,4 @@ INSERT INTO sqlite_stat1 VALUES ('tx_log', 'tx_log_user_ops', '2900 1');
 -- Of an index not yet in use, as it would be.
 INSERT INTO sqlite_stat1 VALUES ('message', 'message_attachments_unindexed', '1 1');
 INSERT INTO sqlite_stat1 VALUES ('matrix_event', 'matrix_event_notifying', '860 3 1');
+INSERT INTO sqlite_stat1 VALUES ('matrix_event', 'matrix_event_previews', '3800000 36 1');

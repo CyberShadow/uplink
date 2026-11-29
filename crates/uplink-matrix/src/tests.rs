@@ -3537,6 +3537,96 @@ async fn unread_messages_are_those_sent_since_the_news() {
     assert_eq!(listed[0].unread, 0);
 }
 
+/// A room ending in redacted messages is listed without walking them for
+/// its preview, its latest message that is not: as much however many.
+#[tokio::test]
+async fn listing_rooms_costs_no_more_with_redacted_messages_after_the_preview() {
+    use uplink_storage::work::Work;
+
+    async fn work_of(redacted: usize) -> u64 {
+        let db = Db::new();
+        let mut events = vec![message("$kept", "@bob:x")];
+        for m in 0..redacted {
+            let redaction = json!({
+                "type": "m.room.redaction",
+                "event_id": format!("$r{m}"),
+                "sender": "@bob:x",
+                "origin_server_ts": 1_700_000_000_000_i64,
+                "content": { "redacts": format!("$e{m}") },
+            });
+            events.push(message(&format!("$e{m}"), "@bob:x"));
+            events.push(
+                ObservedEvent::parse(&redaction.to_string(), None, Encryption::None).unwrap(),
+            );
+        }
+        // Read to its end: its unread are none to walk.
+        let last = format!("$r{}", redacted - 1);
+        db.sync_events(events, &[&last]).await;
+        uplink_storage::open(db._dir.path()).unwrap();
+        let mut conn = uplink_storage::open_reader(db._dir.path()).unwrap();
+        let work = Work::default();
+        work.count_on(&conn);
+        let tx = conn.transaction().unwrap();
+        let (steps, listed) = work.of(|| crate::rooms::rooms(&tx, &account(), None).unwrap());
+        let [room] = &listed[..] else { panic!() };
+        assert_eq!(room.unread, 0);
+        let preview = room.preview.as_ref().unwrap();
+        assert_eq!(preview.body.as_deref(), Some("message $kept"));
+        steps
+    }
+
+    let (short, long) = (work_of(256).await, work_of(4096).await);
+    assert!(
+        long < 2 * short,
+        "of 256 redacted messages {short} VM steps, of 4096 {long}"
+    );
+}
+
+/// A room's preview is its latest message, as last edited, not redacted,
+/// and in the main timeline: where a thread's message is while its root
+/// is not stored.
+#[tokio::test]
+async fn a_rooms_preview_is_its_latest_message_of_the_main_timeline() {
+    let db = Db::new();
+    let sent = |id: &str, content: serde_json::Value| {
+        json!({ "type": "m.room.message", "event_id": id, "sender": "@bob:x",
+                "content": content })
+    };
+    let text = |id: &str, body: &str| sent(id, json!({ "msgtype": "m.text", "body": body }));
+    let preview = || async {
+        let preview = db.room().await.preview.unwrap();
+        (preview.event, preview.body.unwrap())
+    };
+    db.sync_json(&[
+        text("$main", "main"),
+        sent(
+            "$reply",
+            json!({ "msgtype": "m.text", "body": "in a thread",
+                    "m.relates_to": { "rel_type": "m.thread", "event_id": "$root" } }),
+        ),
+    ])
+    .await;
+    assert_eq!(preview().await.1, "in a thread");
+    // Its root arrives, redacted since: the thread lists the reply, and
+    // neither it nor the root previews the room.
+    let mut root = text("$root", "root");
+    root["content"] = json!({});
+    root["unsigned"] = json!({ "redacted_because": { "type": "m.room.redaction",
+        "event_id": "$gone", "sender": "@bob:x", "content": {} } });
+    db.sync_json(&[root]).await;
+    let main = db.event("$main").await;
+    assert_eq!(preview().await, (main, "main".into()));
+    // Edited, the message previews as edited, the edit not on its own.
+    db.sync_json(&[sent(
+        "$edit",
+        json!({ "msgtype": "m.text", "body": "* edited",
+                "m.new_content": { "msgtype": "m.text", "body": "edited" },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": "$main" } }),
+    )])
+    .await;
+    assert_eq!(preview().await, (main, "edited".into()));
+}
+
 /// Searching rooms' messages by their sender works through the senders
 /// it names, and their messages, by their index: as much however many
 /// messages others sent.
