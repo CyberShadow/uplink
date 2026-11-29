@@ -9,9 +9,15 @@ use crate::{
     service::{ConfiguredAccount, Matrix},
 };
 use serde_json::json;
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc,
+use std::{
+    cell::Cell,
+    ffi::CStr,
+    os::raw::c_void,
+    rc::Rc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
 };
 use uplink_protocol::{
     compose::{AccountOutbox, Pending},
@@ -22,6 +28,7 @@ use uplink_protocol::{
     ServerEvent, ServerResponse, TxLogId,
 };
 use uplink_realtime::Hub;
+use uplink_storage::rusqlite::{ffi, Connection, Transaction};
 use uplink_tx_log::{
     reconciler::{Claimed, Push, Pushed},
     Dispatcher, Observation, Registry,
@@ -3523,6 +3530,172 @@ async fn searching_by_sender_costs_as_the_senders_messages_not_all() {
         (many as f64) < 1.5 * few as f64,
         "of 10 messages from others {few} steps, of 200 {many}"
     );
+}
+
+/// The row visits of the statements that search rooms' messages
+/// (`SELECT e.room, …`) run on `conn` from now on, added to `visits`.
+fn count_search_visits(conn: &Connection, visits: &Rc<Cell<i64>>) {
+    unsafe extern "C" fn count(
+        _event: u32,
+        context: *mut c_void,
+        statement: *mut c_void,
+        _elapsed: *mut c_void,
+    ) -> i32 {
+        let statement = statement.cast::<ffi::sqlite3_stmt>();
+        let sql = unsafe { CStr::from_ptr(ffi::sqlite3_sql(statement)) };
+        if sql.to_bytes().starts_with(b"SELECT e.room, ") {
+            let visits = unsafe { &*context.cast::<Cell<i64>>() };
+            for index in 0.. {
+                let mut rows = 0_i64;
+                let rc = unsafe {
+                    ffi::sqlite3_stmt_scanstatus(
+                        statement,
+                        index,
+                        ffi::SQLITE_SCANSTAT_NVISIT,
+                        (&raw mut rows).cast(),
+                    )
+                };
+                if rc != 0 {
+                    break;
+                }
+                visits.set(visits.get() + rows);
+            }
+        }
+        0
+    }
+
+    // SAFETY: the caller keeps `visits` while it uses `conn`, and the
+    // callback only reads scan statistics while the statement is valid.
+    unsafe {
+        assert_eq!(
+            ffi::sqlite3_trace_v2(
+                conn.handle(),
+                ffi::SQLITE_TRACE_PROFILE,
+                Some(count),
+                Rc::as_ptr(visits).cast_mut().cast(),
+            ),
+            ffi::SQLITE_OK
+        );
+    }
+}
+
+/// A room of 1,001 messages that do not notify, then `last`, its
+/// fully-read marker at the first and its read marker at the last of
+/// those; and what `search` finds there, in fewer row visits than a walk
+/// of them takes.
+async fn search_past_history<T>(
+    last: &[(&str, bool, bool)],
+    search: impl FnOnce(&Db, &Transaction, &crate::query::Rooms) -> T,
+) -> T {
+    let db = Db::new();
+    let mut events: Vec<_> = (0..=1000)
+        .map(|i| message(&format!("$history{i}"), "@bob:x"))
+        .collect();
+    events.extend(last.iter().map(|&(id, notify, highlight)| ObservedEvent {
+        push: crate::rooms::Push { notify, highlight },
+        ..message(id, "@bob:x")
+    }));
+    db.sync_room(events, &["$history1000"], &[], Some("$history0"))
+        .await;
+
+    let visits = Rc::new(Cell::new(0_i64));
+    let mut conn = uplink_storage::open_reader(db._dir.path()).unwrap();
+    count_search_visits(&conn, &visits);
+    let tx = conn.transaction().unwrap();
+    let rooms = crate::query::Rooms::of(&db.rooms, &tx).unwrap();
+    let found = search(&db, &tx, &rooms);
+    let visits = visits.get();
+    assert!(visits > 0, "the search should report scan statistics");
+    assert!(
+        visits < 100,
+        "{} messages took {visits} row visits",
+        last.len()
+    );
+    found
+}
+
+/// The count of the one room `query` finds, and the latest message.
+fn one_hit(
+    tx: &Transaction,
+    rooms: &crate::query::Rooms,
+    query: uplink_query::Query,
+) -> (u32, String) {
+    let found = rooms.matching(tx, &query).unwrap();
+    let [group] = &found[..] else {
+        panic!("found {} rooms", found.len())
+    };
+    let hits = group.hits.as_ref().unwrap();
+    (hits.count, hits.latest.event_id.clone())
+}
+
+/// A lagging fully-read marker must not make a sparse notification query
+/// visit every intervening non-notifying message.
+#[tokio::test]
+async fn searching_unread_or_new_notifications_skips_non_notifying_history() {
+    let found = search_past_history(&[("$notification", true, false)], |_, tx, rooms| {
+        let query = "(is:new is:mention OR is:unread is:notifying) from:bob";
+        one_hit(tx, rooms, uplink_query::parse(query, 0).unwrap())
+    })
+    .await;
+    assert_eq!(found, (1, "$notification".into()));
+}
+
+/// Alternatives after the same marker are searched each by its own index,
+/// of the rooms they are asked of too; a message both find counts once,
+/// and the latest is of all of them.
+#[tokio::test]
+async fn mentions_or_notifications_skip_history_and_count_each_once() {
+    let last = [
+        ("$mention", false, true),
+        ("$both", true, true),
+        ("$notification", true, false),
+    ];
+    let found = search_past_history(&last, |_, tx, rooms| {
+        let query = "(is:new is:mention OR is:new is:notifying) from:bob";
+        let query = uplink_query::parse(query, 0)
+            .unwrap()
+            .among(uplink_query::Among {
+                rooms: vec![rooms.all()[0].id.0],
+                ..Default::default()
+            });
+        one_hit(tx, rooms, query)
+    })
+    .await;
+    assert_eq!(found, (3, "$notification".into()));
+}
+
+/// Unseen messages of alternatives searched apart: each once, after the
+/// watermark, the newest first.
+#[tokio::test]
+async fn unseen_mentions_or_notifications_skip_history() {
+    let last = [
+        ("$seen", true, true),
+        ("$mention", false, true),
+        ("$both", true, true),
+        ("$notification", true, false),
+    ];
+    let found = search_past_history(&last, |_, tx, rooms| {
+        let id = |event: &str| {
+            tx.query_row(
+                "SELECT id FROM matrix_event WHERE event_id = ?1",
+                [event],
+                |r| r.get(0).map(RoomEventId),
+            )
+            .unwrap()
+        };
+        let query = "is:new is:mention OR is:unread is:notifying";
+        let query = uplink_query::parse(query, 0).unwrap();
+        // Seen in Home as of $seen, and in the room as of $mention.
+        let own = [(rooms.all()[0].id, id("$mention"))].into_iter().collect();
+        rooms
+            .unseen(tx, &query, id("$seen"), &own, 10)
+            .unwrap()
+            .into_iter()
+            .map(|(_, event)| event.event_id)
+            .collect::<Vec<_>>()
+    })
+    .await;
+    assert_eq!(found, ["$notification", "$both"]);
 }
 
 mod drafts {

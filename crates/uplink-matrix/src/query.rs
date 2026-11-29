@@ -640,25 +640,21 @@ impl Search {
     fn from(&mut self) -> String {
         let condition = self.condition.clone();
         match condition.apart() {
-            Some(_) => format!(
-                "FROM matrix_event e WHERE e.id IN ({})",
-                self.ids(&condition)
-            ),
+            Some(any) => format!("FROM matrix_event e WHERE e.id IN ({})", self.ids(&any)),
             None => self.scan(&condition),
         }
     }
 
-    /// SQL of the ids of the messages `condition` holds of: those of each
-    /// of its alternatives, if they are bounded apart.
-    fn ids(&mut self, condition: &Cond) -> String {
-        match condition.apart() {
-            Some(any) => any
-                .iter()
-                .map(|c| self.ids(c))
-                .collect::<Vec<_>>()
-                .join(" UNION ALL "),
-            None => format!("SELECT e.id {}", self.scan(condition)),
-        }
+    /// SQL of the ids of the messages any of `any` holds of, each searched
+    /// on its own, apart again if it can be.
+    fn ids(&mut self, any: &[Cond]) -> String {
+        any.iter()
+            .map(|c| match c.apart() {
+                Some(any) => self.ids(&any),
+                None => format!("SELECT e.id {}", self.scan(c)),
+            })
+            .collect::<Vec<_>>()
+            .join(" UNION ALL ")
     }
 
     /// SQL from `FROM` of the messages, `e` of room `r`, `condition`
@@ -855,15 +851,62 @@ impl Cond {
         }
     }
 
-    /// Of alternatives, those bounded otherwise one than another (by
-    /// other markers, or some by none): searched as one, all would be
-    /// after the least bound of any, so each is searched by its own
-    /// (`is:mention is:new` of a room without a fully-read marker, by the
-    /// index of its mentions, not of all its messages).
-    fn apart(&self) -> Option<&[Cond]> {
-        match self {
-            Cond::Or(any) if any.iter().any(|c| c.markers() != any[0].markers()) => Some(any),
+    /// The conditions to search it apart by, a message it holds of being
+    /// one any of them holds of, if it requires one of alternatives
+    /// bounded apart: by other markers (or some by none), or by an index
+    /// of the messages that highlight or notify. Searched as one, all
+    /// would be after the least bound of any, and by no such index, so
+    /// each is searched by its own, with all else it requires (`is:mention
+    /// is:new` of a room without a fully-read marker, by the index of its
+    /// mentions, not of all its messages).
+    ///
+    /// Not if it requires one of each of several such: their combinations
+    /// would multiply.
+    fn apart(&self) -> Option<Vec<Cond>> {
+        let required = self.required();
+        let mut split = required.iter().enumerate().filter_map(|(at, c)| match c {
+            Cond::Or(any)
+                if any
+                    .iter()
+                    .any(|a| a.sparse() || a.markers() != any[0].markers()) =>
+            {
+                Some((at, any))
+            }
             _ => None,
+        });
+        let (at, any) = split.next()?;
+        if split.next().is_some() {
+            return None;
+        }
+        let apart = any.iter().map(|alternative| {
+            // Its own first: its marker is what bounds it.
+            let others = required.iter().enumerate().filter(|&(i, _)| i != at);
+            let all = alternative
+                .required()
+                .into_iter()
+                .chain(others.map(|(_, c)| *c));
+            Cond::and(all.cloned().collect())
+        });
+        Some(apart.collect())
+    }
+
+    /// What it requires of a message, each of them: itself, unless a
+    /// conjunction.
+    fn required(&self) -> Vec<&Cond> {
+        match self {
+            Cond::And(all) => all.iter().flat_map(Cond::required).collect(),
+            c => vec![c],
+        }
+    }
+
+    /// Whether it, or an alternative within it, requires a message that
+    /// highlights or notifies: few, found by an index of them, if
+    /// searched on its own.
+    fn sparse(&self) -> bool {
+        match self {
+            Cond::Highlights | Cond::Notifies => true,
+            Cond::And(all) | Cond::Or(all) => all.iter().any(Cond::sparse),
+            _ => false,
         }
     }
 

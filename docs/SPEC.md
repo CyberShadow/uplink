@@ -2521,7 +2521,14 @@ not the history); else, of words they require, by the full-text index;
 else, of a sender they require (`from:`, `from:me`), by the senders it
 names, of `matrix_sender` (V0083: each sender stored, by each name it
 was stored with), and their messages, by `matrix_event_messages_of_sender`,
-so that a sender's search costs its messages, not every message's. Of to-dos: `due:` (`today`, `tomorrow` or a
+so that a sender's search costs its messages, not every message's.
+Alternatives bounded apart (by other markers, or by the indexes of the
+messages that highlight or notify, V0059 and V0085), alone or among
+what else the query requires of a message (as its rooms), are searched
+each on its own, with all of that, and their messages found by id, each
+once: so a room caught up on long ago is not walked for the few that
+mention or notify. A query requiring one of each of several such is
+searched as one, as their combinations would multiply. Of to-dos: `due:` (`today`, `tomorrow` or a
 date), `is:overdue` (open, and due before today), `has:due`, `is:done`,
 and dates, of its creation; done ones are left out unless the query
 names `is:done` outside a negation, as Trash is. Of events: `account:`
