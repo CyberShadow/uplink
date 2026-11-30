@@ -48,10 +48,13 @@ pub const ACCOUNT_KIND: &str = "matrix";
 /// What a custom reaction's image is named in its content (MSC4027).
 pub const REACTION_SHORTCODE: &str = "com.beeper.reaction.shortcode";
 
-/// Of a reaction `e`, in SQL, its [`REACTION_SHORTCODE`], if a string.
+/// Of a reaction `e`, in SQL, its [`REACTION_SHORTCODE`], if a string
+/// naming an image: bridges (mautrix-slack) give one with emoji too,
+/// which an emoji's reaction would only be refused for sending back.
 pub const SHORTCODE: &str =
-    "CASE json_type(e.raw_json, '$.content.\"com.beeper.reaction.shortcode\"')
-  WHEN 'text' THEN json_extract(e.raw_json, '$.content.\"com.beeper.reaction.shortcode\"') END";
+    "CASE WHEN json_type(e.raw_json, '$.content.\"com.beeper.reaction.shortcode\"') = 'text'
+    AND substr(json_extract(e.raw_json, '$.content.\"m.relates_to\".key'), 1, 6) = 'mxc://'
+  THEN json_extract(e.raw_json, '$.content.\"com.beeper.reaction.shortcode\"') END";
 
 // ── sync ──────────────────────────────────────────────────────────────────
 

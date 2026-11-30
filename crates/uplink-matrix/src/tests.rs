@@ -2049,6 +2049,25 @@ mod relations {
     }
 
     #[tokio::test]
+    async fn an_emoji_reaction_has_no_shortcode_though_bridged_with_one() {
+        // mautrix-slack names each reaction, emoji too; reacting the
+        // same would send the name back, refused but for images.
+        let db = Db::new();
+        let mut bridged = reaction("$2", "@slack_bob:x", "$1", "🤯");
+        bridged["content"]["com.beeper.reaction.shortcode"] = json!(":exploding_head:");
+        db.sync_json(&[text("$1", "@bob:x", "hello"), bridged])
+            .await;
+        let timeline = db.timeline().await;
+        let [mind_blown] = &timeline[0].reactions[..] else {
+            panic!("{:?}", timeline[0].reactions)
+        };
+        assert_eq!(
+            (mind_blown.key.as_str(), mind_blown.shortcode.as_deref()),
+            ("🤯", None)
+        );
+    }
+
+    #[tokio::test]
     async fn the_accounts_own_messages_are_edited_from_their_html_as_last_edited() {
         let db = Db::new();
         let html = |id: &str, sender: &str, formatted_body: &str| {
