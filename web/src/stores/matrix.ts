@@ -363,6 +363,13 @@ export class MatrixStore {
     return this.ops.dispatch({ type: 'mark_room_fully_read', room, event }, true)
   }
 
+  /** The user's jump to a mention: catches up to `event` from `from`,
+   * where the fully-read marker was as the bar counted (SPEC §12.15);
+   * refused if it has moved since. */
+  catchUp(room: RoomId, from: RoomEventId | null, event: RoomEventId) {
+    return this.ops.dispatch({ type: 'catch_up_room', room, from, event }, true)
+  }
+
   private async query<T extends Response<'rooms' | 'timeline' | 'room_events' | 'edits' | 'receipts'>['type']>(
     request: ClientRequest,
     type: T,

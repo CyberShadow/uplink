@@ -974,7 +974,7 @@ interface Reading {
   behind: readonly RoomEvent[]
   /** Whether there may be more before them, not loaded. */
   more: boolean
-  /** Of those, the mentions not yet on screen. */
+  /** Of those, the mentions. */
   mentions: readonly RoomEvent[]
   /** Where the "New" line is: after it. */
   line: ReadMarker | null
@@ -984,14 +984,14 @@ interface Reading {
    * one before it only, and so it stays while the room is on show. */
   markUnreadFrom: (event: RoomEventId) => void
   jumpToFirstUnread: () => void
-  /** To the oldest mention not yet on screen. */
+  /** To the oldest mention, caught up to it, the user's hand. */
   nextMention: () => void
 }
 
 /** Reads the room as its messages come wholly on screen, in a visible
  * tab, as Element's receipts do: the read marker follows the latest from
  * others shown, and the fully-read marker moves over what was shown
- * without a gap after it (SPEC §12.15). */
+ * without a gap after it or, jumped to a mention, to it (SPEC §12.15). */
 function useReading(
   room: Room,
   events: readonly RoomEvent[] | null,
@@ -1035,6 +1035,9 @@ function useReading(
   const moreBefore = timeline.moreBefore.value
   const read = room.read_up_to?.pos
   const fully = room.fully_read
+  // The jump is the view's: once it goes, a jump still paging ends.
+  const gone = useRef(false)
+  useEffect(() => () => { gone.current = true }, [])
   useEffect(() => {
     if (!visible || events === null || held.current) return
     const seen = onScreen.current
@@ -1063,11 +1066,11 @@ function useReading(
   }, [visible, events, reported, read, fully, moreBefore, gaps, me, room.id, matrix, list])
 
   const at = fully === null ? -Infinity : fully.pos
-  const behind = (events ?? []).filter(
-    (e) => e.pos > at && e.sender !== me && e.kind === 'm.room.message' && !e.redacted && e.thread_root === null,
-  )
+  const after = (e: RoomEvent, pos: number) =>
+    e.pos > pos && e.sender !== me && e.kind === 'm.room.message' && !e.redacted && e.thread_root === null
+  const behind = (events ?? []).filter((e) => after(e, at))
   const loaded = fully === null ? !moreBefore : (events ?? []).some((e) => e.id === fully.event)
-  const mentions = behind.filter((e) => e.highlight && !onScreen.current.has(e.id))
+  const mentions = behind.filter((e) => e.highlight)
   const show = async (pos: number, id: () => RoomEventId | undefined) => {
     await timeline.loadUntil(pos)
     // Once rendered.
@@ -1105,16 +1108,24 @@ function useReading(
     jumpToFirstUnread: () => {
       void show(at, () => timeline.events.value?.find((e) => e.pos > at && e.sender !== me)?.id)
     },
-    nextMention: () => {
-      const next = mentions[0]
-      if (next) void show(next.pos, () => next.id)
+    nextMention: async () => {
+      const from = fully
+      await timeline.loadUntil(at)
+      if (gone.current) return
+      const events = timeline.events.value
+      // The timeline may have been loaded afresh while paging back.
+      if (!events?.length || (timeline.moreBefore.value && events[0].pos > at)) return
+      const next = events.find((e) => after(e, at) && e.highlight)
+      if (!next) return
+      void matrix.catchUp(room.id, from?.event ?? null, next.id)
+      requestAnimationFrame(() => reveal(next.id))
     },
   }
 }
 
 /** While catching up is behind what shows: how many messages are after
- * the fully-read marker, and the mentions of them not yet shown, with
- * the ways to them, as Element's and Telegram's bars. */
+ * the fully-read marker, and the mentions of them, with the ways
+ * to them, as Element's and Telegram's bars. */
 function CatchUp(props: { reading: Reading }) {
   const { behind, more, mentions, markRead, jumpToFirstUnread, nextMention } = props.reading
   if (behind.length === 0 && !more) return null

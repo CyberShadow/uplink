@@ -1330,6 +1330,9 @@ impl Backend for Services {
             ClientRequest::MarkRoomFullyRead { room, event } => {
                 self.matrix.mark_fully_read(room, event).await
             }
+            ClientRequest::CatchUpRoom { room, from, event } => {
+                self.matrix.catch_up(room, from, event).await
+            }
             ClientRequest::SetTyping { room, typing } => self.matrix.set_typing(room, typing).await,
             ClientRequest::ListReceipts { room } => {
                 return self.matrix.list_receipts(room).await.into()

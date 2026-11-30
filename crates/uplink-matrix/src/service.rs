@@ -13,7 +13,7 @@ use crate::{
     query::Rooms,
     room_tags::{self, SetRoomTags},
     room_view::RoomsView,
-    rooms::{self, FullyRead, MarkFullyRead, MarkRead, MarkThreadRead},
+    rooms::{self, CatchUp, FullyRead, MarkFullyRead, MarkRead, MarkThreadRead},
     security,
     send::{self, CancelMessage, KeepSent, SendMessage},
     space_order::{self, OrderSpaces},
@@ -1656,6 +1656,23 @@ impl Matrix {
                 room,
                 up_to: Some(event),
                 shown: true,
+            })
+            .await
+    }
+
+    /// Catches up to the mention chosen from the room's marker at `from`.
+    pub async fn catch_up(
+        &self,
+        room: RoomId,
+        from: Option<RoomEventId>,
+        event: RoomEventId,
+    ) -> Response {
+        self.check_event(room, event).await?;
+        self.dispatcher
+            .answer(CatchUp {
+                room,
+                from,
+                up_to: event,
             })
             .await
     }

@@ -4976,9 +4976,10 @@ have their own ways in. A room keeps two points, as Matrix does:
   after it (as the timeline is scrolled down through, or up through and
   back), or, with the read marker, to the latest when the user is done
   (`Esc` while the bar below shows, "Mark as read" there, or `e` on
-  home's room: `MarkRoomRead`'s `fully`). V0044
+  home's room: `MarkRoomRead`'s `fully`), or to a mention jumped to
+  (below). V0044
   `matrix_room.fully_read`, `fully_read_pushed`; `MarkFullyRead`,
-  `MarkRoomFullyRead`. The line "New" marks it in the
+  `MarkRoomFullyRead`, `CatchUp`, `CatchUpRoom`. The line "New" marks it in the
   timeline (instead of where the unread began when the room was opened):
   where it was as the room was opened, since reading moves the marker,
   but not the line, while the room is on show, as Slack's and Discord's
@@ -5004,10 +5005,22 @@ top says how many messages are after it, with "Jump to first unread"
 (a message that highlights, §9.5, `RoomEvent.highlight`) after the
 fully-read marker counts however the read marker moved: in
 `is:mention is:new`, so in Urgent's count, until catching up passes it (no
-mark of its own: a mention seen out of order counts until what is
-before it is caught up on, or the user is done). The bar says how many
-of those loaded have not been on screen (`@ 2`) and jumps to the oldest
-of them (`Shift+PageDown`), as Telegram's does.
+mark of its own, as Matrix has no receipt of one message and not those
+before it: a mention seen out of order counts until what is before it
+is caught up on, it is jumped to, or the user is done). The bar says how
+many of those loaded there are (`@ 2`), seen or not, as Urgent counts
+them, and jumps to the oldest (`Shift+PageDown`), as Telegram's does,
+earlier pages loaded until the fully-read marker is, so that it passes
+over none. So the user says it is what they came for, not what is
+before it: catching up goes to it (`CatchUpRoom`, not as shown, so `z`
+undoes it; with the read marker too, if that is behind it), from where
+the fully-read marker was as the bar counted: refused if it has moved
+since (by another jump, an undo, or another device not yet shown), as
+what is after it is what the bar chose of, so that a jump repeated
+before the bar catches up does nothing, and none passes over a mention
+it did not count. It goes across a gap too, and what is before it is
+caught up on unseen, of threads too,
+as the room's markers pass them. The line stays where it was.
 
 **A thread is read as it is shown.** Both markers move only as the main
 timeline is read, so a thread has its own (MSC3771, §9.5): showing its
@@ -5033,8 +5046,8 @@ op, quietly (no notice, §12.6), but recorded as shown (V0043
 requests that may be either carry `shown`): `z` passes over it (§12.5),
 as if it were not there, so that seeing what an undo brings back does
 not stop the rewinding; and the history (§6.3) lists it dimmed. Its
-undo is the user's. `e` on home's room, or "Mark as read", is the
-user's own.
+undo is the user's. `e` on home's room, "Mark as read", or the jump
+to a mention, is the user's own.
 
 ### 12.16 Notifications
 

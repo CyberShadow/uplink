@@ -2747,6 +2747,460 @@ describe('room timeline', () => {
     expect(location.pathname).toBe(`/rooms/${room.id}`)
   })
 
+  const mentionButton = () => screen.queryByTitle(/^Jump to the mention/)
+
+  function mentionAfterUnseenMessage() {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const old = server.receive(room.id, { body: 'Already caught up' })
+    const earlier = server.receive(room.id, { body: 'Earlier message outside the viewport' })
+    const mention = server.receive(room.id, { body: 'A mention for you', highlight: true })
+    const latest = server.receive(room.id, { body: 'Latest message' })
+    room.read_up_to = room.fully_read = server.marker(room.id, old.id)
+    return { room, old, earlier, mention, latest }
+  }
+
+  function mentionOnEarlierPage() {
+    const { room, old, mention } = mentionAfterUnseenMessage()
+    for (let i = 0; i < TIMELINE_PAGE; i++) server.receive(room.id, { body: `Filler ${i}` })
+    const second = server.receive(room.id, { body: 'Another mention', highlight: true })
+    room.read_up_to = server.marker(room.id, second.id)
+    return { room, old, mention }
+  }
+
+  const mentionMarks = () => server.requests.filter((r) => r.type === 'catch_up_room')
+
+  it.each([
+    ['at fully read', 'equal', 'internal', 'catch-up must move forward'],
+    ['behind fully read', 'behind', 'internal', 'catch-up must move forward'],
+    ['with a stale origin and a backward target', 'stale', 'conflict', "'Lounge' was caught up on since"],
+    ['to another room’s event with a stale origin', 'foreign', 'not_found', undefined],
+  ] as const)('rejects catch-up %s without changing markers or logging it', async (_label, scenario, code, message) => {
+    const { room, old, earlier, mention, latest } = mentionAfterUnseenMessage()
+    const fully = server.marker(room.id, mention.id)
+    const read = server.marker(room.id, latest.id)
+    room.fully_read = fully
+    room.read_up_to = read
+    const other = server.addRoom('Other')
+    const foreign = server.receive(other.id, { body: 'In another room' })
+    const event = scenario === 'foreign' ? foreign.id : scenario === 'equal' ? mention.id : earlier.id
+    const from = scenario === 'stale' || scenario === 'foreign' ? old.id : mention.id
+    const head = server['head']()
+
+    await expect(server.request({ type: 'catch_up_room', room: room.id, from, event })).rejects.toMatchObject({
+      error: { code, message: message ?? `no event ${event} in room ${room.id}` },
+    })
+    expect(room.fully_read).toEqual(fully)
+    expect(room.read_up_to).toEqual(read)
+    expect(server['head']()).toBe(head)
+  })
+
+  const expectCatchUpRefused = () =>
+    expect(client.ops.notice.value).toEqual({ kind: 'failed', message: "'Lounge' was caught up on since" })
+
+  function holdRoomRefresh() {
+    const release = Promise.withResolvers<void>()
+    const refreshing = Promise.withResolvers<void>()
+    const request = server.request.bind(server)
+    const spy = vi.spyOn(server, 'request').mockImplementation(async (body) => {
+      if (body.type === 'list_rooms') {
+        refreshing.resolve()
+        await release.promise
+      }
+      return request(body)
+    })
+    return { release: release.resolve, refreshing: refreshing.promise, restore: () => spy.mockRestore() }
+  }
+
+  it('catches up to a mention jumped to, which stays so after reopening', async () => {
+    const { room, old, mention } = mentionAfterUnseenMessage()
+    vi.spyOn(server as unknown as { homeBuckets: typeof server['homeBuckets'] }, 'homeBuckets').mockReturnValue([
+      {
+        name: 'Rooms',
+        query: 'is:room',
+        items: () => server['matrixRooms']().map((room) => ({ kind: 'room', room, hits: null })),
+      },
+    ])
+    const user = await start('/')
+    const lounge = () => screen.findByRole('link', { name: 'Lounge' })
+    const roomState = () => client.matrix.rooms.value!.find((r) => r.id === room.id)!
+    await user.click(await lounge())
+    await within(timeline()).findByText('Latest message')
+    scrolledTo(line('Latest message'))
+    await waitFor(() => expect(roomState().unread).toBe(0))
+    expect(mentionButton()?.textContent).toBe('@1')
+
+    const scroll = vi.spyOn(line('A mention for you'), 'scrollIntoView')
+    try {
+      await user.click(mentionButton()!)
+      await waitFor(() => expect(scroll).toHaveBeenCalledWith({ block: 'center' }))
+    } finally {
+      scroll.mockRestore()
+    }
+    expect(server.requests).toContainEqual({
+      type: 'catch_up_room', room: room.id, from: old.id, event: mention.id,
+    })
+    expect(server.requests.filter((r) => r.type === 'mark_room_read' && r.fully)).toEqual([])
+    await waitFor(() => expect(mentionButton()).toBeNull())
+
+    await user.click(screen.getByRole('link', { name: /^Home/ }))
+    await screen.findByRole('region', { name: 'Home' })
+    expect(roomState().mentions).toBe(0)
+    const row = await within(screen.getByRole('region', { name: 'Home' })).findByRole('option', { name: /Lounge/ })
+    expect(within(row).queryByTitle('Mentioning you')).toBeNull()
+    await user.click(await lounge())
+    await within(timeline()).findByText('A mention for you')
+    expect(mentionButton()).toBeNull()
+  })
+
+  it('keeps a mention seen out of order in the catch-up bar', async () => {
+    const { room, mention } = mentionAfterUnseenMessage()
+    await start(`/rooms/${room.id}`)
+    await within(timeline()).findByText('A mention for you')
+    scrolledTo(line('A mention for you'))
+    await waitFor(() => expect(client.matrix.rooms.value![0].read_up_to?.event).toBe(mention.id))
+
+    expect(mentionButton()?.textContent).toBe('@1')
+    expect(client.matrix.rooms.value![0].mentions).toBe(1)
+    expect(server.requests.filter((r) => r.type === 'mark_room_fully_read' && r.event === mention.id)).toEqual([])
+  })
+
+  it('jumps to loaded mentions oldest first even when the newer one was seen', async () => {
+    const { room, old, mention } = mentionAfterUnseenMessage()
+    const second = server.receive(room.id, { body: 'Another mention', highlight: true })
+    const user = await start(`/rooms/${room.id}`)
+    await within(timeline()).findByText('Another mention')
+    scrolledTo(line('Another mention'))
+    await waitFor(() => expect(client.matrix.rooms.value![0].read_up_to?.event).toBe(second.id))
+    expect(mentionButton()?.textContent).toBe('@2')
+
+    await user.click(mentionButton()!)
+    expect(mentionMarks()).toEqual([{ type: 'catch_up_room', room: room.id, from: old.id, event: mention.id }])
+    await waitFor(() => expect(mentionButton()?.textContent).toBe('@1'))
+    await user.click(mentionButton()!)
+    expect(mentionMarks().at(-1)).toEqual({ type: 'catch_up_room', room: room.id, from: mention.id, event: second.id })
+    await waitFor(() => expect(mentionButton()).toBeNull())
+  })
+
+  it('pages back to the fully-read marker to find the oldest mention', async () => {
+    const { room, old, mention } = mentionOnEarlierPage()
+    const user = await start(`/rooms/${room.id}`)
+    await within(timeline()).findByText('Another mention')
+    expect(within(timeline()).queryByText('A mention for you')).toBeNull()
+    expect(mentionButton()?.textContent).toBe('@1')
+
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+    try {
+      await user.click(mentionButton()!)
+      const target = (await within(timeline()).findByText('A mention for you')).closest('li')
+      await waitFor(() => {
+        expect(scroll.mock.calls.some(([options], i) =>
+          scroll.mock.contexts[i] === target && typeof options === 'object' && options.block === 'center',
+        )).toBe(true)
+      })
+    } finally {
+      scroll.mockRestore()
+    }
+    expect(mentionMarks()).toEqual([
+      { type: 'catch_up_room', room: room.id, from: old.id, event: mention.id },
+    ])
+    await waitFor(() => {
+      expect(client.matrix.rooms.value?.find((candidate) => candidate.id === room.id)?.fully_read?.event).toBe(mention.id)
+      expect(mentionButton()?.textContent).toBe('@1')
+    })
+  })
+
+  it('refuses duplicate jumps during paging and before the marker refresh', async () => {
+    const { room, old, mention } = mentionOnEarlierPage()
+    const user = await start(`/rooms/${room.id}`)
+    await within(timeline()).findByText('Another mention')
+    const paging = Promise.withResolvers<void>()
+    const releasePage = Promise.withResolvers<void>()
+    const releaseRooms = Promise.withResolvers<void>()
+    const refreshing = Promise.withResolvers<void>()
+    const request = server.request.bind(server)
+    const spy = vi.spyOn(server, 'request').mockImplementation(async (body) => {
+      if (body.type === 'list_timeline' && body.page.type === 'before') {
+        paging.resolve()
+        await releasePage.promise
+      }
+      if (body.type === 'list_rooms') {
+        refreshing.resolve()
+        await releaseRooms.promise
+      }
+      return request(body)
+    })
+
+    try {
+      await user.click(mentionButton()!)
+      await paging.promise
+      await user.click(mentionButton()!)
+      releasePage.resolve()
+
+      await refreshing.promise
+      await waitFor(() => expect(mentionMarks()).toHaveLength(2))
+      await waitFor(expectCatchUpRefused)
+      await waitFor(() => expect(mentionButton()?.textContent).toBe('@2'))
+      client.ops.notice.value = null
+      await user.click(mentionButton()!)
+      const jump = { type: 'catch_up_room', room: room.id, from: old.id, event: mention.id }
+      expect(mentionMarks()).toEqual([jump, jump, jump])
+      expect(room.fully_read?.event).toBe(mention.id)
+      await waitFor(expectCatchUpRefused)
+      expect(server['undoable'].size).toBe(1)
+      releaseRooms.resolve()
+      await waitFor(() => expect(mentionButton()?.textContent).toBe('@1'))
+
+      line('Another mention').focus()
+      await user.keyboard('z')
+      await waitFor(() => expect(mentionButton()?.textContent).toBe('@2'))
+      expect(server.requests.filter((r) => r.type === 'undo')).toHaveLength(1)
+    } finally {
+      releasePage.resolve()
+      releaseRooms.resolve()
+      spy.mockRestore()
+    }
+  })
+
+  it('can jump again after undo beats the marker refresh', async () => {
+    const { room, old, mention, latest } = mentionAfterUnseenMessage()
+    room.read_up_to = server.marker(room.id, latest.id)
+    const user = await start(`/rooms/${room.id}`)
+    await within(timeline()).findByText('A mention for you')
+    const refresh = holdRoomRefresh()
+    try {
+      await user.click(mentionButton()!)
+      await refresh.refreshing
+      expect(room.fully_read?.event).toBe(mention.id)
+      line('A mention for you').focus()
+      await user.keyboard('z')
+      await waitFor(() => expect(room.fully_read?.event).toBe(old.id))
+      expect(mentionButton()?.textContent).toBe('@1')
+      refresh.release()
+
+      await user.click(mentionButton()!)
+      await waitFor(() => expect(room.fully_read?.event).toBe(mention.id))
+      const jump = { type: 'catch_up_room', room: room.id, from: old.id, event: mention.id }
+      expect(mentionMarks()).toEqual([jump, jump])
+    } finally {
+      refresh.release()
+      refresh.restore()
+    }
+  })
+
+  it('refuses to skip a mention when the bar still shows the marker before undo', async () => {
+    const { room, old, mention } = mentionAfterUnseenMessage()
+    const second = server.receive(room.id, { body: 'Another mention', highlight: true })
+    room.read_up_to = server.marker(room.id, second.id)
+    const user = await start(`/rooms/${room.id}`)
+    await within(timeline()).findByText('Another mention')
+    await user.click(mentionButton()!)
+    await waitFor(() => expect(mentionButton()?.textContent).toBe('@1'))
+
+    const refresh = holdRoomRefresh()
+    try {
+      line('Another mention').focus()
+      await user.keyboard('z')
+      await refresh.refreshing
+      expect(room.fully_read?.event).toBe(old.id)
+      expect(mentionButton()?.textContent).toBe('@1')
+
+      await user.click(mentionButton()!)
+      await waitFor(expectCatchUpRefused)
+      expect(mentionMarks().at(-1)).toEqual({
+        type: 'catch_up_room', room: room.id, from: mention.id, event: second.id,
+      })
+      expect(room.fully_read?.event).toBe(old.id)
+
+      refresh.release()
+      await waitFor(() => expect(mentionButton()?.textContent).toBe('@2'))
+      await user.click(mentionButton()!)
+      await waitFor(() => expect(room.fully_read?.event).toBe(mention.id))
+      expect(mentionMarks().at(-1)).toEqual({
+        type: 'catch_up_room', room: room.id, from: old.id, event: mention.id,
+      })
+    } finally {
+      refresh.release()
+      refresh.restore()
+    }
+  })
+
+  it('refuses the stale jump after reopening a room before its marker refresh', async () => {
+    const { room, old, mention, latest } = mentionAfterUnseenMessage()
+    room.read_up_to = server.marker(room.id, latest.id)
+    const other = server.addRoom('Other')
+    server.receive(other.id, { body: 'Other room message' })
+    const user = await start(`/rooms/${room.id}`)
+    await within(timeline()).findByText('A mention for you')
+    const refresh = holdRoomRefresh()
+    try {
+      await user.click(mentionButton()!)
+      await refresh.refreshing
+      expect(room.fully_read?.event).toBe(mention.id)
+      await user.click(screen.getByRole('link', { name: 'Other' }))
+      await within(timeline()).findByText('Other room message')
+      await user.click(screen.getByRole('link', { name: 'Lounge' }))
+      await within(timeline()).findByText('A mention for you')
+
+      await user.click(mentionButton()!)
+      await waitFor(expectCatchUpRefused)
+      const jump = { type: 'catch_up_room', room: room.id, from: old.id, event: mention.id }
+      expect(mentionMarks()).toEqual([jump, jump])
+      expect(server['undoable'].size).toBe(1)
+      refresh.release()
+      await waitFor(() => expect(mentionButton()).toBeNull())
+
+      line('A mention for you').focus()
+      await user.keyboard('z')
+      await waitFor(() => expect(mentionButton()?.textContent).toBe('@1'))
+      expect(server.requests.filter((r) => r.type === 'undo')).toHaveLength(1)
+    } finally {
+      refresh.release()
+      refresh.restore()
+    }
+  })
+
+  it('abandons a pending mention jump when switching rooms during paging', async () => {
+    const { room, old, mention } = mentionOnEarlierPage()
+    const other = server.addRoom('Other')
+    server.receive(other.id, { body: 'Other room message' })
+    const user = await start(`/rooms/${room.id}`)
+    await within(timeline()).findByText('Another mention')
+    const paging = Promise.withResolvers<void>()
+    const releasePage = Promise.withResolvers<void>()
+    const request = server.request.bind(server)
+    const spy = vi.spyOn(server, 'request').mockImplementation(async (body) => {
+      if (body.type === 'list_timeline' && body.page.type === 'before') {
+        paging.resolve()
+        await releasePage.promise
+      }
+      return request(body)
+    })
+
+    try {
+      await user.click(mentionButton()!)
+      await paging.promise
+      const pending = client.matrix.timeline(room.id).loadEarlier()
+      await user.click(screen.getByRole('link', { name: 'Other' }))
+      await within(timeline()).findByText('Other room message')
+      releasePage.resolve()
+      await pending
+      await new Promise(requestAnimationFrame)
+      expect(mentionMarks()).toEqual([])
+
+      await user.click(screen.getByRole('link', { name: 'Lounge' }))
+      await within(timeline()).findByText('Another mention')
+      const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+      try {
+        await user.click(mentionButton()!)
+        const target = (await within(timeline()).findByText('A mention for you')).closest('li')
+        await waitFor(() => {
+          expect(scroll.mock.calls.some(([options], index) =>
+            scroll.mock.contexts[index] === target && typeof options === 'object' && options.block === 'center',
+          )).toBe(true)
+        })
+      } finally {
+        scroll.mockRestore()
+      }
+      expect(mentionMarks()).toEqual([
+        { type: 'catch_up_room', room: room.id, from: old.id, event: mention.id },
+      ])
+      expect(room.fully_read?.event).toBe(mention.id)
+    } finally {
+      releasePage.resolve()
+      spy.mockRestore()
+    }
+  })
+
+  it('abandons a pending mention jump if the room is left during paging', async () => {
+    const { room } = mentionOnEarlierPage()
+    const user = await start(`/rooms/${room.id}`)
+    await within(timeline()).findByText('Another mention')
+    const paging = Promise.withResolvers<void>()
+    const releasePage = Promise.withResolvers<void>()
+    const request = server.request.bind(server)
+    const spy = vi.spyOn(server, 'request').mockImplementation(async (body) => {
+      if (body.type === 'list_timeline' && body.page.type === 'before') {
+        paging.resolve()
+        await releasePage.promise
+      }
+      return request(body)
+    })
+
+    try {
+      await user.click(mentionButton()!)
+      await paging.promise
+      const pending = client.matrix.timeline(room.id).loadEarlier()
+      server.settleMembership(room.id)
+      await screen.findByText('No such room.')
+      releasePage.resolve()
+      await pending
+      await new Promise(requestAnimationFrame)
+      expect(mentionMarks()).toEqual([])
+    } finally {
+      releasePage.resolve()
+      spy.mockRestore()
+    }
+  })
+
+  it('moves both markers when jumping after marking the room unread and restores both on undo', async () => {
+    const { room, earlier, mention, latest } = mentionAfterUnseenMessage()
+    room.read_up_to = room.fully_read = server.marker(room.id, latest.id)
+    const user = await start(`/rooms/${room.id}`)
+    await within(timeline()).findByText('A mention for you')
+    await user.keyboard('{Escape}')
+    line('A mention for you').focus()
+    await user.keyboard('{Shift>}u{/Shift}')
+    await waitFor(() => expect(mentionButton()?.textContent).toBe('@1'))
+    expect(room.fully_read?.event).toBe(earlier.id)
+    expect(room.read_up_to?.event).toBe(earlier.id)
+
+    await user.click(mentionButton()!)
+    expect(mentionMarks()).toEqual([
+      { type: 'catch_up_room', room: room.id, from: earlier.id, event: mention.id },
+    ])
+    expect(room.fully_read?.event).toBe(mention.id)
+    expect(room.read_up_to?.event).toBe(mention.id)
+    await waitFor(() => expect(mentionButton()).toBeNull())
+
+    await user.keyboard('z')
+    await waitFor(() => expect(mentionButton()?.textContent).toBe('@1'))
+    expect(room.fully_read?.event).toBe(earlier.id)
+    expect(room.read_up_to?.event).toBe(earlier.id)
+  })
+
+  it('undoes a Shift+PageDown mention jump while preserving a newer read marker', async () => {
+    const { room, old, mention, latest } = mentionAfterUnseenMessage()
+    room.read_up_to = server.marker(room.id, latest.id)
+    const request = vi.spyOn(server, 'request')
+    try {
+      const user = await start(`/rooms/${room.id}`)
+      await within(timeline()).findByText('A mention for you')
+      expect(mentionButton()?.textContent).toBe('@1')
+      await user.keyboard('{Escape}{Shift>}{PageDown}{/Shift}')
+      await waitFor(() => expect(server.requests).toContainEqual({
+        type: 'catch_up_room', room: room.id, from: old.id, event: mention.id,
+      }))
+      await waitFor(() => expect(mentionButton()).toBeNull())
+      expect(room.fully_read?.event).toBe(mention.id)
+      expect(room.read_up_to?.event).toBe(latest.id)
+      const index = request.mock.calls.findIndex(([body]) => body.type === 'catch_up_room' && body.event === mention.id)
+      const response = await request.mock.results[index].value
+      if (response.type !== 'dispatched') throw new Error(`Expected a dispatched mention jump, got ${response.type}`)
+
+      const newer = server.receive(room.id, { body: 'Read after jumping' })
+      await server.request({ type: 'mark_room_read', room: room.id, event: newer.id, shown: true, fully: false })
+      expect(room.read_up_to?.event).toBe(newer.id)
+      await user.keyboard('z')
+      expect(server.requests).toContainEqual({ type: 'undo', tx_log_id: response.tx_log_id })
+      await waitFor(() => expect(mentionButton()?.textContent).toBe('@1'))
+      expect(room.fully_read?.event).toBe(old.id)
+      expect(room.read_up_to?.event).toBe(newer.id)
+    } finally {
+      request.mockRestore()
+    }
+  })
+
   it('summarizes state events, folding runs of membership changes', async () => {
     server.addMatrixAccount()
     const room = server.addRoom('Lounge')

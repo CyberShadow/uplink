@@ -1796,6 +1796,36 @@ export class FakeServer implements Requester, Subscriber, Blobs {
       case 'mark_room_fully_read':
         this.rooms.find((r) => r.id === body.room)!.fully_read = this.marker(body.room, body.event)
         return this.dispatched('Caught up', [{ type: 'rooms_changed', rooms: [body.room] }])
+      case 'catch_up_room': {
+        const target = this.events.get(body.room)?.find((event) => event.id === body.event)
+        if (!target) {
+          throw new RequestError({ code: 'not_found', message: `no event ${body.event} in room ${body.room}` })
+        }
+        const room = this.rooms.find((r) => r.id === body.room)!
+        const fully = room.fully_read
+        if ((fully?.event ?? null) !== body.from) {
+          throw new RequestError({ code: 'conflict', message: `'${room.name}' was caught up on since` })
+        }
+        if (fully !== null && target.pos <= fully.pos) {
+          throw new RequestError({ code: 'internal', message: 'catch-up must move forward' })
+        }
+        const read = room.read_up_to
+        const marker = { event: target.id, pos: target.pos }
+        const moveRead = read === null || read.pos < target.pos
+        room.fully_read = marker
+        if (moveRead) room.read_up_to = marker
+        const changed: ServerEvent[] = [{ type: 'rooms_changed', rooms: [room.id] }]
+        const response = this.dispatched('Caught up', changed)
+        this.undoable.set(this.head(), {
+          revert: () => {
+            room.fully_read = fully
+            if (moveRead) room.read_up_to = read
+            return this.commit({ type: 'user' }, 'Undid it', changed)
+          },
+          undone: false,
+        })
+        return response
+      }
       case 'change_membership': {
         const room = this.rooms.find((r) => r.id === body.room)!
         room.pending = body.change

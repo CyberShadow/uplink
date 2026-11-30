@@ -398,6 +398,15 @@ pub enum ClientRequest {
         room: RoomId,
         event: RoomEventId,
     },
+    /// Catch the room up to its message `event`, as the user does jumping
+    /// to a mention (SPEC §12.15): its fully-read marker moves there from
+    /// `from`, where the user saw it (`None`: none), and its read marker too
+    /// if behind. Refused if the marker is no longer at `from`.
+    CatchUpRoom {
+        room: RoomId,
+        from: Option<RoomEventId>,
+        event: RoomEventId,
+    },
     /// Tell the room the account is typing, or has stopped. Not an op:
     /// typing is of the moment.
     SetTyping {

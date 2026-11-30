@@ -10,7 +10,7 @@
 //! Timelines fold edits, reactions and redactions into the events they
 //! are of, when those are stored (SPEC §9.2).
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use matrix_sdk::{
     ruma::{
         canonical_json::{self, CanonicalJsonObject, RedactedBecause},
@@ -33,7 +33,7 @@ use uplink_protocol::{
 use uplink_storage::rusqlite::{
     self, params, types::Type, Connection, OptionalExtension, Row, Transaction,
 };
-use uplink_tx_log::{Applied, Inverse, Observation, Observed, Op};
+use uplink_tx_log::{Applied, Conflict, Inverse, Observation, Observed, Op};
 
 use crate::{
     html, image_packs,
@@ -1161,6 +1161,16 @@ pub struct MarkFullyRead {
     pub shown: bool,
 }
 
+/// Catches up to a mention from the fully-read marker the bar counted
+/// from (SPEC §12.15). A changed marker invalidates that choice.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatchUp {
+    pub room: RoomId,
+    pub from: Option<RoomEventId>,
+    pub up_to: RoomEventId,
+}
+
 /// Sets the room's markers, each a column and where it is set to,
 /// returning where they were, the room's name, and the events clients
 /// are told of.
@@ -1244,6 +1254,54 @@ impl Op for MarkFullyRead {
 
     fn shown(&self) -> bool {
         self.shown
+    }
+}
+
+impl Op for CatchUp {
+    const KIND: &'static str = "matrix.catch_up";
+
+    fn apply(self, tx: &Transaction) -> Result<Applied> {
+        let (name, fully, read): (String, Option<i64>, Option<i64>) = tx.query_row(
+            "SELECT name, fully_read, read_up_to FROM matrix_room WHERE id = ?1",
+            [self.room.0],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        if fully.map(RoomEventId) != self.from {
+            bail!(Conflict(format!("'{name}' was caught up on since")));
+        }
+
+        let pos = |event| {
+            tx.query_row("SELECT pos FROM matrix_event WHERE id = ?1", [event], |r| {
+                r.get::<_, i64>(0)
+            })
+        };
+        let target = pos(self.up_to.0)?;
+        ensure!(
+            fully.map(pos).transpose()?.is_none_or(|from| target > from),
+            "catch-up must move forward"
+        );
+        let mut markers = vec![("fully_read", Some(self.up_to))];
+        let inverse = if read.map(pos).transpose()?.is_none_or(|read| read < target) {
+            markers.push(("read_up_to", Some(self.up_to)));
+            Inverse::of(&MarkRead {
+                room: self.room,
+                up_to: read.map(RoomEventId),
+                shown: false,
+                fully_read: Some(FullyRead { up_to: self.from }),
+            })
+        } else {
+            Inverse::of(&MarkFullyRead {
+                room: self.room,
+                up_to: self.from,
+                shown: false,
+            })
+        };
+        let (_, _, events) = set_marker(tx, self.room, &markers)?;
+        Ok(Applied {
+            description: format!("Caught up on {name}"),
+            inverse,
+            events,
+        })
     }
 }
 

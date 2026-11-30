@@ -151,7 +151,7 @@ export const KEYMAP: Binding[] = [
   { action: 'pageUp', keys: ['PageUp'], label: 'PgUp', help: "Scroll up a page (in a room, its box's too)", repeats: true },
   { action: 'pageDown', keys: ['PageDown'], label: 'PgDn', help: "Scroll down a page (in a room, its box's too)", repeats: true },
   { action: 'jumpToUnread', keys: ['Shift+PageUp'], label: 'Shift+PgUp', help: 'Jump to the first unread message (in a room)' },
-  { action: 'nextMention', keys: ['Shift+PageDown'], label: 'Shift+PgDn', help: 'Jump to the next mention not yet seen (in a room)' },
+  { action: 'nextMention', keys: ['Shift+PageDown'], label: 'Shift+PgDn', help: 'Jump to the oldest mention, caught up to it (in a room)' },
   { action: 'open', keys: ['o', 'Enter'], label: 'o, Enter', help: 'Open conversation' },
   { action: 'back', keys: ['u'], label: 'u', help: 'Back to the list' },
   { action: 'select', keys: ['x'], label: 'x', help: 'Select conversation' },

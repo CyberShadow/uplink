@@ -873,7 +873,11 @@ async fn catching_up_moves_the_fully_read_marker_and_mentions_wait_for_it() {
     )
     .await;
     let room = db.room().await;
-    let [first, third] = [db.event("$1").await, db.event("$3").await];
+    let [first, second, third] = [
+        db.event("$1").await,
+        db.event("$2").await,
+        db.event("$3").await,
+    ];
     assert_eq!((room.mentions, room.fully_read), (1, None));
     // Read as it shows, not caught up on: the mention stays.
     db.matrix
@@ -882,10 +886,19 @@ async fn catching_up_moves_the_fully_read_marker_and_mentions_wait_for_it() {
         .unwrap();
     let room = db.room().await;
     assert_eq!((room.unread, room.mentions), (0, 1));
+    let shown = |id: TxLogId| {
+        uplink_storage::open_reader(db._dir.path())
+            .unwrap()
+            .query_row("SELECT shown FROM tx_log WHERE id = ?1", [id.0], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
     let caught_up = match db.matrix.mark_fully_read(room.id, first).await.unwrap() {
         ServerResponse::Dispatched { tx_log_id } => tx_log_id,
         other => panic!("unexpected {other:?}"),
     };
+    assert_eq!(shown(caught_up), 1);
     assert_eq!(db.room().await.fully_read.map(|m| m.event), Some(first));
     assert_eq!(db.room().await.mentions, 1);
     // Its marker is set on the homeserver, as receipts are sent.
@@ -908,6 +921,35 @@ async fn catching_up_moves_the_fully_read_marker_and_mentions_wait_for_it() {
     assert_eq!(unsent(&db), [(third, false)]);
     db.dispatcher.undo(caught_up).await.unwrap();
     assert_eq!(db.room().await.fully_read, None);
+    let groups = |query: &str| {
+        let mut conn = uplink_storage::open_reader(db._dir.path()).unwrap();
+        let tx = conn.transaction().unwrap();
+        let query = uplink_query::parse(query, 0).unwrap();
+        crate::query::Rooms::of(&db.rooms, &tx)
+            .unwrap()
+            .matching(&tx, &query)
+            .unwrap()
+            .into_iter()
+            .map(|group| group.room.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(groups("is:mention is:new"), [room.id]);
+    let jump = match db.matrix.catch_up(room.id, None, second).await.unwrap() {
+        ServerResponse::Dispatched { tx_log_id } => tx_log_id,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(shown(jump), 0);
+    let after_jump = db.room().await;
+    assert_eq!(after_jump.fully_read.map(|m| m.event), Some(second));
+    assert_eq!((after_jump.mentions, after_jump.unread), (0, 0));
+    assert!(groups("is:mention is:new").is_empty());
+    assert_eq!(unsent(&db), [(third, false), (second, true)]);
+
+    db.dispatcher.undo(jump).await.unwrap();
+    let after_undo = db.room().await;
+    assert_eq!((after_undo.mentions, after_undo.fully_read), (1, None));
+    assert_eq!(groups("is:mention is:new"), [room.id]);
+
     // Done with it, by the user's hand: caught up as well.
     db.matrix
         .mark_read(room.id, third, false, true)
@@ -924,6 +966,131 @@ async fn catching_up_moves_the_fully_read_marker_and_mentions_wait_for_it() {
         db.room().await.fully_read.map(|m| m.event),
         Some(db.event("$2").await)
     );
+}
+
+#[tokio::test]
+async fn catching_up_is_refused_once_the_marker_moved() {
+    use uplink_protocol::ErrorCode;
+
+    let db = Db::new();
+    let mut second = message("$2", "@bob:x");
+    second.push.highlight = true;
+    let mut fourth = message("$4", "@bob:x");
+    fourth.push.highlight = true;
+    db.sync_events(
+        vec![
+            message("$1", "@bob:x"),
+            second,
+            message("$3", "@bob:x"),
+            fourth,
+        ],
+        &[],
+    )
+    .await;
+    let room = db.room().await.id;
+    let first = db.event("$1").await;
+    let second = db.event("$2").await;
+    let third = db.event("$3").await;
+    let fourth = db.event("$4").await;
+    db.matrix.mark_read(room, third, true, false).await.unwrap();
+
+    let ServerResponse::Dispatched { tx_log_id } =
+        db.matrix.catch_up(room, None, second).await.unwrap()
+    else {
+        panic!("expected a dispatched catch-up");
+    };
+    let after_jump = db.room().await;
+    assert_eq!(after_jump.fully_read.map(|m| m.event), Some(second));
+    assert_eq!(after_jump.read_up_to.map(|m| m.event), Some(third));
+    assert_eq!(after_jump.mentions, 1);
+
+    let rows = || {
+        uplink_storage::open_reader(db._dir.path())
+            .unwrap()
+            .query_row("SELECT count(*) FROM tx_log", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before_duplicate = rows();
+    let duplicate = db.matrix.catch_up(room, None, second).await.unwrap_err();
+    assert_eq!(duplicate.code, ErrorCode::Conflict);
+    assert_eq!(rows(), before_duplicate);
+
+    db.matrix
+        .mark_read(room, fourth, true, false)
+        .await
+        .unwrap();
+    assert_eq!(db.room().await.read_up_to.map(|m| m.event), Some(fourth));
+    db.dispatcher.undo(tx_log_id).await.unwrap();
+    let after_undo = db.room().await;
+    assert_eq!(after_undo.fully_read, None);
+    assert_eq!(after_undo.read_up_to.map(|m| m.event), Some(fourth));
+    let stale = db
+        .matrix
+        .catch_up(room, Some(second), fourth)
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code, ErrorCode::Conflict);
+    let after_refusal = db.room().await;
+    assert_eq!(after_refusal.fully_read, None);
+    assert_eq!(after_refusal.mentions, 2);
+
+    db.matrix.mark_read(room, first, false, true).await.unwrap();
+    let ServerResponse::Dispatched { tx_log_id } =
+        db.matrix.catch_up(room, Some(first), second).await.unwrap()
+    else {
+        panic!("expected a dispatched catch-up");
+    };
+    let after_jump = db.room().await;
+    assert_eq!(after_jump.fully_read.map(|m| m.event), Some(second));
+    assert_eq!(after_jump.read_up_to.map(|m| m.event), Some(second));
+
+    db.dispatcher.undo(tx_log_id).await.unwrap();
+    let after_undo = db.room().await;
+    assert_eq!(after_undo.fully_read.map(|m| m.event), Some(first));
+    assert_eq!(after_undo.read_up_to.map(|m| m.event), Some(first));
+}
+
+#[tokio::test]
+async fn catching_up_must_move_fully_read_forward() {
+    use uplink_protocol::ErrorCode;
+
+    let db = Db::new();
+    db.sync_events(
+        vec![
+            message("$1", "@bob:x"),
+            message("$2", "@bob:x"),
+            message("$3", "@bob:x"),
+        ],
+        &[],
+    )
+    .await;
+    let room = db.room().await.id;
+    let first = db.event("$1").await;
+    let second = db.event("$2").await;
+    let third = db.event("$3").await;
+    db.matrix.mark_read(room, second, true, true).await.unwrap();
+    db.matrix.mark_read(room, third, true, false).await.unwrap();
+
+    let rows = || {
+        uplink_storage::open_reader(db._dir.path())
+            .unwrap()
+            .query_row("SELECT count(*) FROM tx_log", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = rows();
+    for target in [second, first] {
+        let error = db
+            .matrix
+            .catch_up(room, Some(second), target)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert_eq!(error.message, "catch-up must move forward");
+        let after = db.room().await;
+        assert_eq!(after.fully_read.map(|m| m.event), Some(second));
+        assert_eq!(after.read_up_to.map(|m| m.event), Some(third));
+        assert_eq!(rows(), before);
+    }
 }
 
 /// A key no other send of the tests has.

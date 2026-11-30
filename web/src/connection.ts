@@ -179,6 +179,7 @@ function isResendable(body: ClientRequest): boolean {
     case 'keep_matrix_sent':
     case 'mark_room_read':
     case 'mark_room_fully_read':
+    case 'catch_up_room':
     case 'mark_thread_read':
     case 'attend':
     case 'recover_matrix':
