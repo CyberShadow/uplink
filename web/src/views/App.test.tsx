@@ -4783,6 +4783,24 @@ describe('home', () => {
 })
 
 describe('search', () => {
+  it.each([
+    { read: 'latest', fullyRead: 'old', badge: '@1' },
+    { read: 'old', fullyRead: 'latest', badge: null },
+  ] as const)('shows the mention badge for search rows with markers $read / $fullyRead', async ({ read, fullyRead, badge }) => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const old = server.receive(room.id, { body: 'Already caught up' })
+    server.receive(room.id, { body: 'A mention for you', highlight: true })
+    const latest = server.receive(room.id, { body: 'Latest message' })
+    const markers = { old: server.marker(room.id, old.id), latest: server.marker(room.id, latest.id) }
+    room.read_up_to = markers[read]
+    room.fully_read = markers[fullyRead]
+
+    await start('/search/Lounge')
+    const row = await within(screen.getByRole('listbox', { name: 'Messages' })).findByRole('option', { name: /Lounge/ })
+    expect(within(row).queryByTitle('Mentioning you')?.textContent ?? null).toBe(badge)
+  })
+
   it('lists rooms, to-dos and events among the mail, a room found by its messages as one row', async () => {
     server.addMatrixAccount()
     const club = server.addRoom('Lunch club')

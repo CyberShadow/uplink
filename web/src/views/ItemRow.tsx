@@ -134,7 +134,7 @@ function roomParts(room: Room, hits: RoomHits | null, me: string): Parts {
     ),
     counts: (
       <>
-        <Badge count={room.highlighted} tone="alert" prefix="@" title="Mentioning you" />
+        <Badge count={room.mentions} tone="alert" prefix="@" title="Mentioning you" />
         <UnreadOf unread={room.unread} one={false} class={styles.badge} counted={ROOM_UNREAD_COUNTED} />
       </>
     ),

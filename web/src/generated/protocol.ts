@@ -1086,11 +1086,10 @@ room_id: string, name: string, encrypted: boolean, membership: Membership,
  */
 unread: number, 
 /**
- * Of those, of the main timeline and threads, how many notify, and
- * how many highlight (mention the account, or a keyword), by the
- * account's push rules (SPEC §9.2).
+ * Of those, of the main timeline and threads, how many notify,
+ * by the account's push rules (SPEC §9.2).
  */
-notifying: number, highlighted: number, 
+notifying: number, 
 /**
  * The events pinned, in the order pinned (Matrix event ids).
  */
@@ -1866,4 +1865,4 @@ export type CalendarChanged = { account: string, };
 export const ROOM_UNREAD_COUNTED = 1000
 
 /** Of these types: what `Hello` says the client speaks. */
-export const PROTOCOL_VERSION = "aa18bb691cbe5a8a"
+export const PROTOCOL_VERSION = "5886e00ec278d0b8"

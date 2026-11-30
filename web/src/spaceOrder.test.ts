@@ -29,7 +29,6 @@ const space = (name: string, space_order: string | null = null): Room => ({
   alias: null,
   joined_members: 1,
   notifying: 0,
-  highlighted: 0,
   pinned: [],
   may_pin: false,
   space_order,

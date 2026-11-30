@@ -361,7 +361,7 @@ async fn messages_both_ways_in_an_encrypted_room() {
     assert_eq!(room.unread, 1);
     // A message in a room of two notifies, by the default push rules,
     // which the client evaluates once it decrypts it.
-    assert_eq!((room.notifying, room.highlighted), (1, 0));
+    assert_eq!((room.notifying, room.mentions), (1, 0));
 
     // From uplink to the other client.
     uplink
@@ -2269,7 +2269,7 @@ async fn small_rooms_history_is_fetched_by_itself() {
     assert_eq!(small_room.history, RoomHistory::Whole);
     // Sent before uplink began to sync the account, the mention is
     // history, not news: it neither notifies nor highlights.
-    assert_eq!((small_room.notifying, small_room.highlighted), (0, 0));
+    assert_eq!((small_room.notifying, small_room.mentions), (0, 0));
     let first = events
         .iter()
         .find(|e| e.id == gaps[0].before.unwrap())

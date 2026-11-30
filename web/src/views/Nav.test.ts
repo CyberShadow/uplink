@@ -76,7 +76,6 @@ describe('roomTree', () => {
     alias: null,
     joined_members: 2,
     notifying: 0,
-    highlighted: 0,
     pinned: [],
     may_pin: false,
     space_order: null,

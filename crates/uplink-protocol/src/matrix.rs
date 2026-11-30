@@ -84,11 +84,9 @@ pub struct Room {
     /// could not be decrypted), counted up to [`ROOM_UNREAD_COUNTED`]:
     /// that many is at least as many.
     pub unread: u32,
-    /// Of those, of the main timeline and threads, how many notify, and
-    /// how many highlight (mention the account, or a keyword), by the
-    /// account's push rules (SPEC §9.2).
+    /// Of those, of the main timeline and threads, how many notify,
+    /// by the account's push rules (SPEC §9.2).
     pub notifying: u32,
-    pub highlighted: u32,
     /// The events pinned, in the order pinned (Matrix event ids).
     pub pinned: Vec<String>,
     /// Whether the account may pin and unpin events.

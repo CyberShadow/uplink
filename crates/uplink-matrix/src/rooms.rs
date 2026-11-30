@@ -1517,7 +1517,6 @@ pub fn rooms(
                     r.topic, r.joined_members, {read_pos}, {shown_pins}, r.may_pin,
                     -- Of threads too, as Element counts them.
                     (SELECT count(*) FROM matrix_event e WHERE {unread} AND e.notify),
-                    (SELECT count(*) FROM matrix_event e WHERE {unread} AND e.highlight),
                     {shown_order}, {shown_tags}, r.direct,
                     (SELECT e.id FROM matrix_event e WHERE e.room = r.id AND {MAIN} AND {LISTED}
                      ORDER BY e.pos DESC LIMIT 1),
@@ -1597,7 +1596,7 @@ pub fn rooms(
                         .map(|d| d.reason().to_owned()),
                     space: r.get(11)?,
                     avatar: r.get(12)?,
-                    bridge: match (r.get(38)?, r.get(39)?) {
+                    bridge: match (r.get(37)?, r.get(38)?) {
                         (Some(name), Some(icon)) => Some(Bridge { name, icon }),
                         (None, None) => None,
                         _ => unreachable!("a bridge has a name and an icon"),
@@ -1605,20 +1604,19 @@ pub fn rooms(
                     children: serde_json::from_str(&r.get::<_, String>(13)?)
                         .expect("json_group_array makes an array of strings"),
                     topic: r.get(14)?,
-                    alias: r.get(25)?,
+                    alias: r.get(24)?,
                     joined_members: r.get(15)?,
                     may_pin: r.get(18)?,
                     notifying: r.get(19)?,
-                    highlighted: r.get(20)?,
                     pinned: serde_json::from_str(&r.get::<_, String>(17)?)
                         .expect("pinned is a JSON array of strings"),
-                    space_order: r.get(21)?,
-                    sound: r.get(40)?,
-                    tags: serde_json::from_str(&r.get::<_, String>(22)?)
+                    space_order: r.get(20)?,
+                    sound: r.get(39)?,
+                    tags: serde_json::from_str(&r.get::<_, String>(21)?)
                         .expect("json_group_array makes an array of strings"),
-                    direct: r.get(23)?,
-                    latest: r.get::<_, Option<i64>>(24)?.map(RoomEventId),
-                    fully_read: match (r.get::<_, Option<i64>>(26)?, r.get(27)?) {
+                    direct: r.get(22)?,
+                    latest: r.get::<_, Option<i64>>(23)?.map(RoomEventId),
+                    fully_read: match (r.get::<_, Option<i64>>(25)?, r.get(26)?) {
                         (Some(event), Some(pos)) => Some(ReadMarker {
                             event: RoomEventId(event),
                             pos,
@@ -1626,23 +1624,23 @@ pub fn rooms(
                         (None, None) => None,
                         _ => unreachable!("a fully-read marker is of a stored event"),
                     },
-                    mentions: r.get(28)?,
-                    preview: match r.get::<_, Option<i64>>(29)? {
+                    mentions: r.get(27)?,
+                    preview: match r.get::<_, Option<i64>>(28)? {
                         Some(event) => Some(RoomPreview {
                             event: RoomEventId(event),
-                            sender: r.get(30)?,
-                            sender_name: r.get(31)?,
-                            kind: r.get(32)?,
-                            msgtype: r.get(33)?,
-                            body: r.get(34)?,
+                            sender: r.get(29)?,
+                            sender_name: r.get(30)?,
+                            kind: r.get(31)?,
+                            msgtype: r.get(32)?,
+                            body: r.get(33)?,
                         }),
                         None => None,
                     },
-                    history: match (r.get::<_, Option<i64>>(35)?, r.get(36)?) {
+                    history: match (r.get::<_, Option<i64>>(34)?, r.get(35)?) {
                         (None, _) => RoomHistory::Whole,
                         (Some(since), true) => RoomHistory::Fetching {
                             since,
-                            created: r.get(37)?,
+                            created: r.get(36)?,
                         },
                         (Some(since), false) => RoomHistory::Partial { since },
                     },

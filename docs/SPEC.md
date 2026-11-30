@@ -3479,13 +3479,14 @@ which a verified device gives.
   index of its events' times): it has none unread, however much history
   is after its marker. The homeserver's notification counts are not used, since they
   could not follow an undo. Of those, of the main timeline and threads,
-  a room counts those that notify (`notifying`) and highlight
-  (`highlighted`: mention the account, or a keyword), by the account's
+  a room counts those that notify (`notifying`), by the account's
   push rules as its client evaluates them on sync (the SDK's push
   actions, of an encrypted event once decrypted, also late; V0032:
   `matrix_event.notify`, `highlight`; events stored before are
   neither; V0085: those that notify are found by their own index, as
-  V0059's are of those that highlight). But a thread's message: the SDK evaluates the rules of
+  V0059's are of those that highlight); and, of those after the fully-read
+  marker, those that highlight (mention the account, or a keyword:
+  `mentions`, §12.15). But a thread's message: the SDK evaluates the rules of
   thread subscriptions (MSC4306, §9.2:
   `.io.element.msc4306.rule.unsubscribed_thread`, which mutes a thread
   not followed but for mentions, before a room's rules;
@@ -3561,7 +3562,7 @@ which a verified device gives.
   (synced, or of the threads a gap's page holds) move it, and only it:
   those unthreaded or of the main timeline (`main`) are the room's, as
   before. Its undo moves it back in uplink only. A thread's message
-  counts (unread, notifying, highlighted, mentioning) only while after
+  counts (unread, notifying, mentioning) only while after
   its thread's marker as well as the room's: so the room's unthreaded
   receipt, which reads every thread before it as MSC3771 has it, still
   reads them, and what was read before threads had markers (V0081 gave
@@ -4881,8 +4882,8 @@ count after its senders, as Gmail's, and how many are unread at the end
 of its subject and snippet, apart (as Thunderbird's Total and Unread
 columns, and Telegram's chats' pills at their right): unless it is of
 one message, whose being unread its bold says. A room's row has, at the
-end of its latest message, its mentions (`@2`, red), then how many are
-unread.
+end of its latest message, its mentions not yet caught up on (`@2`,
+red, `Room.mentions`: as Urgent has them), then how many are unread.
 
 The server derives and pushes them (`Badges`, §5.5), as home lists the
 buckets (§12.13): the marks of the places, of all of each badged

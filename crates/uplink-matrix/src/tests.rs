@@ -417,14 +417,14 @@ async fn unread_messages_that_notify_or_highlight_are_counted() {
     )
     .await;
     let room = db.room().await;
-    assert_eq!((room.unread, room.notifying, room.highlighted), (3, 2, 1));
+    assert_eq!((room.unread, room.notifying, room.mentions), (3, 2, 1));
     let events = db.timeline().await;
     db.matrix
         .mark_read(room.id, events[3].id, false, false)
         .await
         .unwrap();
     let room = db.room().await;
-    assert_eq!((room.notifying, room.highlighted), (0, 0));
+    assert_eq!((room.notifying, room.mentions), (0, 1));
 }
 
 #[tokio::test]
@@ -3255,7 +3255,7 @@ mod query {
         let rooms = crate::rooms::rooms(&tx, &account(), None).unwrap();
         // Its counts are of what the terms of its messages find.
         let ops = rooms.iter().find(|r| r.name == "Ops").unwrap();
-        assert_eq!((ops.unread, ops.mentions, ops.highlighted), (1, 1, 0));
+        assert_eq!((ops.unread, ops.mentions), (1, 1));
         let preview = |name: &str| {
             let room = rooms.iter().find(|r| r.name == name).unwrap();
             room.preview
@@ -3520,7 +3520,7 @@ async fn listing_rooms_costs_no_more_with_unread_history_before_the_news() {
         let (steps, listed) = work.of(|| crate::rooms::rooms(&tx, &account(), None).unwrap());
         let [room] = &listed[..] else { panic!() };
         assert!(room.read_up_to.is_none());
-        assert_eq!((room.unread, room.notifying, room.highlighted), (0, 0, 0));
+        assert_eq!((room.unread, room.notifying, room.mentions), (0, 0, 0));
         steps
     }
 
