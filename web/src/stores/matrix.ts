@@ -428,7 +428,7 @@ export class Timeline {
   /** Of events loaded again as they changed, the log entry their load
    * reflects. */
   private loadedAt = new Map<RoomEventId, TxLogId>()
-  private loadingEarlier = false
+  private loadingEarlier: Promise<void> | null = null
   /** Of the local sends the server has, by key, the entry that queued
    * each: a load of the sends reflecting it shows it. */
   private queuedBy = new Map<string, TxLogId>()
@@ -628,16 +628,16 @@ export class Timeline {
       const first = this.events.value?.[0]
       if (!first || first.pos <= pos || !this.moreBefore.value) return
       await this.loadEarlier()
-      // Loaded afresh meanwhile, or another load is under way.
+      // Loaded afresh meanwhile.
       if (this.events.value?.[0] === first) return
     }
   }
 
-  async loadEarlier() {
+  loadEarlier(): Promise<void> {
+    if (this.loadingEarlier) return this.loadingEarlier
     const first = this.events.value?.[0]
-    if (!first || this.loadingEarlier) return
-    this.loadingEarlier = true
-    try {
+    if (!first) return Promise.resolve()
+    this.loadingEarlier = (async () => {
       const response = await this.load({
         type: 'list_timeline',
         room: this.room,
@@ -651,9 +651,10 @@ export class Timeline {
         this.moreBefore.value = response.more_before
         this.addGaps(response.gaps)
       }
-    } finally {
-      this.loadingEarlier = false
-    }
+    })().finally(() => {
+      this.loadingEarlier = null
+    })
+    return this.loadingEarlier
   }
 }
 

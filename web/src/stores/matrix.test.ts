@@ -68,6 +68,35 @@ describe('MatrixStore', () => {
     expect(timeline.moreBefore.value).toBe(false)
   })
 
+  it('joins an earlier page in flight and continues loading to the requested position', async () => {
+    const room = server.addRoom('Lounge')
+    const oldest = server.receive(room.id, { body: 'oldest' })
+    for (let i = 0; i < TIMELINE_PAGE * 2; i++) server.receive(room.id, { body: `m${i}` })
+    const timeline = client.matrix.timeline(room.id)
+    await vi.waitFor(() => expect(bodies(room.id)).toHaveLength(TIMELINE_PAGE))
+
+    const request = server.request.bind(server)
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const latestPageStart = timeline.events.value![0].id
+    const pages: number[] = []
+    server.request = async (body) => {
+      if (body.type === 'list_timeline' && body.page.type === 'before') {
+        pages.push(body.page.event)
+        await promise
+      }
+      return request(body)
+    }
+
+    const earlier = timeline.loadEarlier()
+    const joined = timeline.loadEarlier().then(() => bodies(room.id)?.[0])
+    const until = timeline.loadUntil(oldest.pos).then(() => bodies(room.id)?.[0])
+    resolve()
+
+    const [, afterJoined, afterUntil] = await Promise.all([earlier, joined, until])
+    expect({ afterJoined, afterUntil }).toEqual({ afterJoined: 'm0', afterUntil: 'oldest' })
+    expect(pages).toEqual([latestPageStart, timeline.events.value![1].id])
+  })
+
   it('loads again the events whose edits, reactions or redaction changed', async () => {
     const room = server.addRoom('Lounge')
     const first = server.receive(room.id, { body: 'first' })
