@@ -34,7 +34,7 @@ import { HtmlBody, QuoteToggle } from './HtmlBody'
 import { MenuButton } from './Menu'
 import { forwards, splitText } from './quote'
 import { linkify } from '../linkify'
-import { storedHistory } from '../matrix'
+import { caughtUp, storedHistory } from '../matrix'
 import { LabelPicker, MovePicker } from './LabelPicker'
 import { composePath } from './Outgoing'
 import { messagePath } from './Todos'
@@ -235,7 +235,7 @@ export function Mail(props: Props) {
       markRead: () => {
         if (targets.length > 0) mail.markRead(targets, true)
         for (const room of rooms) {
-          if (room.latest !== null && room.unread > 0) matrix.markRead(room.id, room.latest, false, true)
+          if (!caughtUp(room)) matrix.markRead(room.id, room.latest!, false, true)
         }
       },
       star: () => {
@@ -476,7 +476,7 @@ interface Deletion {
  * threads with them. */
 function MixedToolActions(props: { mail: MailStore; actions: MixedActions; threads: Thread[]; rooms: Room[] }) {
   const { mail, actions, threads, rooms } = props
-  const unread = threads.some((t) => mail.having(t, 'UNREAD')) || rooms.some((r) => r.unread > 0)
+  const unread = threads.some((t) => mail.having(t, 'UNREAD')) || rooms.some((r) => !caughtUp(r))
   const starred =
     threads.every((t) => mail.having(t, 'STARRED')) && rooms.every((r) => r.tags.includes(FAVOURITE))
   return (

@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import { useLocation } from 'preact-iso'
 import type { CalendarEvent, HomeBucket } from '../generated/protocol'
 import { useServices } from '../context'
+import { caughtUp } from '../matrix'
 import { useTitle } from '../title'
 import { lines, useKeymap } from '../keymap'
 import type { Row } from '../items'
@@ -58,8 +59,7 @@ export function Home() {
       case 'mail':
         return mail.archive([threadOf(row.conversation)])
       case 'room': {
-        const { latest, unread } = row.room
-        if (latest !== null && unread > 0) matrix.markRead(row.room.id, latest, false, true)
+        if (!caughtUp(row.room)) matrix.markRead(row.room.id, row.room.latest!, false, true)
         return
       }
       case 'event':

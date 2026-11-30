@@ -4681,6 +4681,83 @@ describe('home', () => {
     expect(subject()).toBe(second)
   })
 
+  function readRoomWithMention() {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const old = server.receive(room.id, { body: 'Already caught up' })
+    server.receive(room.id, { body: 'A mention for you', highlight: true })
+    const latest = server.receive(room.id, { body: 'Latest message' })
+    room.read_up_to = server.marker(room.id, latest.id)
+    room.fully_read = server.marker(room.id, old.id)
+    return { room, latest }
+  }
+
+  function showRoomsInHome() {
+    // The fake's default buckets omit Urgent and show only unread rooms.
+    vi.spyOn(server as unknown as { homeBuckets: typeof server['homeBuckets'] }, 'homeBuckets').mockReturnValue([
+      {
+        name: 'Urgent',
+        query: 'is:mention is:new',
+        items: () => server['matrixRooms']()
+          .filter((room) => room.mentions > 0)
+          .map((room) => ({ kind: 'room', room, hits: null })),
+      },
+      {
+        name: 'Starred',
+        query: 'is:room is:starred',
+        items: () => server['matrixRooms']()
+          .filter((room) => room.tags.includes('m.favourite'))
+          .map((room) => ({ kind: 'room', room, hits: null })),
+      },
+    ])
+  }
+
+  it('catches up a read room in Urgent when e is pressed on its row', async () => {
+    const { room, latest } = readRoomWithMention()
+    showRoomsInHome()
+    const user = await start('/')
+    const urgent = within(await screen.findByRole('group', { name: 'Urgent' }))
+    const row = await urgent.findByRole('option', { name: /Lounge/ })
+    expect(row.getAttribute('aria-current')).toBe('true')
+    expect(client.matrix.rooms.value!.find((r) => r.id === room.id)).toMatchObject({ unread: 0, mentions: 1 })
+
+    await user.keyboard('e')
+    expect(server.requests).toContainEqual({ type: 'mark_room_read', room: room.id, event: latest.id, shown: false, fully: true })
+    await waitFor(() => expect(screen.queryByRole('option', { name: /Lounge/ })).toBeNull())
+  })
+
+  it('sends no room read request when e is pressed on a caught-up room', async () => {
+    const { room, latest } = readRoomWithMention()
+    room.fully_read = server.marker(room.id, latest.id)
+    room.tags = ['m.favourite']
+    showRoomsInHome()
+    const user = await start('/')
+    const starred = within(await screen.findByRole('group', { name: 'Starred' }))
+    const row = await starred.findByRole('option', { name: /Lounge/ })
+    expect(row.getAttribute('aria-current')).toBe('true')
+
+    const before = server.requests.length
+    await user.keyboard('e')
+    expect(server.requests.slice(before).filter((r) => r.type === 'mark_room_read' || r.type === 'mark_room_fully_read')).toEqual([])
+  })
+
+  it('offers Mark as read for a mixed selection whose room still needs catching up', async () => {
+    const { room, latest } = readRoomWithMention()
+    server.deliver('work', 'Lounge plans', ['INBOX'])
+    const user = await start()
+    await user.keyboard('/')
+    await user.keyboard('lounge{Enter}')
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    const toolbar = within(screen.getByRole('toolbar', { name: 'Selection' }))
+    await user.click(toolbar.getByRole('checkbox', { name: 'Select all' }))
+    expect(toolbar.getByText('2 selected')).toBeTruthy()
+    const markAsRead = toolbar.getByRole<HTMLButtonElement>('button', { name: 'Mark as read' })
+    expect(markAsRead.disabled).toBe(false)
+
+    await user.click(markAsRead)
+    expect(server.requests).toContainEqual({ type: 'mark_room_read', room: room.id, event: latest.id, shown: false, fully: true })
+  })
+
   it('is kept current while elsewhere, to show at once', async () => {
     const user = await start('/mail/work/INBOX')
     await vi.waitFor(() => expect(client.home.rows.value).toHaveLength(3))

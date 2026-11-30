@@ -368,6 +368,10 @@ export function historyProgress(histories: readonly RoomHistory[], now: number):
   return { rooms: fetching.length, since, percent }
 }
 
+export function caughtUp(room: Room): boolean {
+  return room.latest === null || room.fully_read?.event === room.latest
+}
+
 /** What of a room's history is stored, and so searched; `null` if all. */
 export function storedHistory(room: Room): string | null {
   const { history } = room

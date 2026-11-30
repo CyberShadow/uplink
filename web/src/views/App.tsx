@@ -5,6 +5,7 @@ import type { Status } from '../connection'
 import type { Account } from '../generated/protocol'
 import { EMPTY } from '../compose/reply'
 import { ServicesContext, useServices } from '../context'
+import { caughtUp } from '../matrix'
 import { useFavicon } from '../favicon'
 import { Attention } from '../marks'
 import { useEntryFocus } from '../historyFocus'
@@ -178,7 +179,7 @@ function Shell() {
           action="Mark read"
           confirm={() => {
             for (const room of matrix.rooms.value ?? []) {
-              if (room.latest !== null && room.fully_read?.event !== room.latest) matrix.markRead(room.id, room.latest, false, true)
+              if (!caughtUp(room)) matrix.markRead(room.id, room.latest!, false, true)
             }
           }}
           close={() => setMarkingRead(false)}
