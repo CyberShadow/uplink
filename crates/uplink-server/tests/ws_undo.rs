@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{connect_tls, gen_cert, login, session_cookie, start_server, write_config};
+use common::{connect_tls, gen_cert, http, login, session_cookie, start_server, write_config};
 use futures_util::{SinkExt, StreamExt};
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 use tokio_tungstenite::{
@@ -337,6 +337,14 @@ fn http_status(err: tokio_tungstenite::tungstenite::Error) -> u16 {
     }
 }
 
+/// The server closes `ws`, its session over.
+async fn expect_signed_out(ws: &mut Ws) {
+    match next_frame(ws).await {
+        Message::Close(Some(frame)) => assert_eq!(frame.code, CloseCode::Library(4003)),
+        other => panic!("expected close, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn upgrade_requires_subprotocol() {
     let server = server().await;
@@ -374,8 +382,28 @@ async fn changing_the_password_closes_its_websockets() {
         format!("{before}password_bcrypt: \"{hash}\"{after}"),
     )
     .unwrap();
-    match next_frame(&mut ws).await {
-        Message::Close(Some(frame)) => assert_eq!(frame.code, CloseCode::Library(4003)),
-        other => panic!("expected close, got {other:?}"),
-    }
+    expect_signed_out(&mut ws).await;
+}
+
+#[tokio::test]
+async fn logging_out_everywhere_closes_websockets() {
+    let server = server().await;
+    let mut ws = connect(server.addr).await;
+    hello(&mut ws, None).await;
+    // Asked by another browser's session.
+    let cookie = session_cookie(&login(server.addr, true).await);
+    let response = http(
+        server.addr,
+        true,
+        &format!(
+            "POST /api/logout-everywhere HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\n\
+             Connection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(
+        response.starts_with("HTTP/1.1 204 No Content\r\n"),
+        "{response}"
+    );
+    expect_signed_out(&mut ws).await;
 }

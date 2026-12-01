@@ -11,6 +11,7 @@ const client = new Client({
   subscribe: (query, unknown, limit, listener) => connection.subscribe(query, unknown, limit, listener),
   subscribeUnseen: (query, limit, listener) => connection.subscribeUnseen(query, limit, listener),
   attend: (place) => connection.attend(place),
+  dispose: () => connection.dispose(),
   ...httpBlobs,
 })
 const connection = new Connection(url, {

@@ -13,6 +13,7 @@ import { cycleRegion, enterRegion, useRegion } from '../regions'
 import { useRest } from '../rest'
 import { keepFocus, useKeymap } from '../keymap'
 import type { Client } from '../stores/client'
+import { AccountMenu } from './AccountMenu'
 import { Backdrop } from './Backdrop'
 import { Confirm } from './Confirm'
 import { Calendar, calendarPath, defaultView, today } from './Calendar'
@@ -43,7 +44,7 @@ export function App(props: { client: Client; status: ReadonlySignal<Status> }) {
   const { ops, mail, drafts, matrix, todos, history, calendar, home } = props.client
   return (
     <ServicesContext.Provider
-      value={{ ops, mail, drafts, matrix, todos, history, calendar, home, status: props.status, attend: props.client.attend }}
+      value={{ ops, mail, drafts, matrix, todos, history, calendar, home, status: props.status, attend: props.client.attend, disconnect: props.client.disconnect }}
     >
       <LocationProvider>
         <Shell />
@@ -138,6 +139,9 @@ function Shell() {
         </span>
         <SearchBox />
         {status.value === 'connecting' && <span class={styles.status}>Connecting…</span>}
+        <span class={styles.accountMenu}>
+          <AccountMenu />
+        </span>
       </header>
       <Nav open={navOpen} />
       {navOpen && <Backdrop class={styles.scrim} close={() => setNavOpen(false)} />}

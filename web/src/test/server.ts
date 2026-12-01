@@ -946,6 +946,13 @@ export class FakeServer implements Requester, Subscriber, Blobs {
   private readonly unseenOf = new Map<Urgency, Unseen[]>()
   private nextSubscription = 1
 
+  /** Whether the client ended its connection. */
+  disconnected = false
+
+  dispose() {
+    this.disconnected = true
+  }
+
   attend(place: Place | null) {
     this.requests.push({ type: 'attend', place })
     this.attended.push(place)

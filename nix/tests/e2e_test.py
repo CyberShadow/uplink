@@ -66,7 +66,7 @@ machine.wait_until_succeeds(
 )
 everything = {"Quarterly report", "Lunch on Friday", "Deploy window"}
 
-with subtest("the login page signs in and returns to the page asked for"):
+with subtest("the login page signs in and returns to the page asked for, and logging out ends sessions"):
     ui("auth")
 
 with subtest("the Inbox lists the mail newest first, and opening one reads it"):

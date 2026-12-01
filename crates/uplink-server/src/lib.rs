@@ -594,6 +594,8 @@ fn build_app(state: AppState) -> Router {
             )),
         )
         .route("/api/session", get(auth::session_status))
+        .route("/api/logout", post(auth::logout))
+        .route("/api/logout-everywhere", post(auth::logout_everywhere))
         .fallback(static_file_handler)
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -1695,6 +1697,8 @@ mod tests {
             (Method::GET, "/api/session"),
             (Method::GET, "/api/entries/1/raw"),
             (Method::POST, "/api/blobs"),
+            (Method::POST, "/api/logout"),
+            (Method::POST, "/api/logout-everywhere"),
             (Method::GET, "/assets/index-x.js"),
             (Method::GET, "/ws"),
             // Only pages are gone to.
@@ -1861,6 +1865,36 @@ mod tests {
         assert_eq!(new.status(), StatusCode::SEE_OTHER);
     }
 
+    /// What `/api/session` answers the browser sending `cookie`.
+    async fn session_status(state: &AppState, cookie: &str) -> StatusCode {
+        let headers = [(header::COOKIE, cookie)];
+        ask(state, Method::GET, "/api/session", &headers)
+            .await
+            .status()
+    }
+
+    #[tokio::test]
+    async fn logging_out_ends_this_session_only() {
+        let state = test_state();
+        let (a, b) = (signed_in(&state).await, signed_in(&state).await);
+        let headers = [(header::COOKIE, a.as_str())];
+        let response = ask(&state, Method::POST, "/api/logout", &headers).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(session_status(&state, &a).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(session_status(&state, &b).await, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn logging_out_everywhere_ends_all() {
+        let state = test_state();
+        let (a, b) = (signed_in(&state).await, signed_in(&state).await);
+        let headers = [(header::COOKIE, a.as_str())];
+        let response = ask(&state, Method::POST, "/api/logout-everywhere", &headers).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(session_status(&state, &a).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(session_status(&state, &b).await, StatusCode::UNAUTHORIZED);
+    }
+
     #[tokio::test]
     async fn the_session_cookie_is_not_the_stored_token() {
         let dir = tempfile::tempdir().unwrap();
@@ -1932,6 +1966,11 @@ mod tests {
             (
                 "POST /api/blobs",
                 "sec-fetch-site=same-site sec-fetch-mode=cors",
+                true,
+            ),
+            (
+                "POST /api/logout",
+                "sec-fetch-site=cross-site sec-fetch-mode=cors",
                 true,
             ),
             (

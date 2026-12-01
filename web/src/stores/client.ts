@@ -23,9 +23,12 @@ export class Client {
   readonly home: HomeStore
   /** Says what the tab attends (SPEC §12.15). */
   readonly attend: (place: Place | null) => void
+  /** Ends the connection, for good. */
+  readonly disconnect: () => void
 
-  constructor(server: Requester & Subscriber & Blobs) {
+  constructor(server: Requester & Subscriber & Blobs & { dispose(): void }) {
     this.attend = (place) => server.attend(place)
+    this.disconnect = () => server.dispose()
     this.ops = new Ops(server)
     this.mail = new MailStore(server, this.ops)
     this.drafts = new DraftStore(server, this.ops)

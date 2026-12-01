@@ -1,7 +1,7 @@
 import { signal } from '@preact/signals'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/preact'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Badges, Entry, Marks, MemberState, RoomEvent, Unseen } from '../generated/protocol'
 import DEFAULT_SOUND from '../assets/notification.wav'
 import { Client } from '../stores/client'
@@ -77,6 +77,62 @@ async function expectFocus(id: string) {
   await new Promise(requestAnimationFrame)
   expect(document.activeElement?.id).toBe(id)
 }
+
+describe('account menu', () => {
+  /** Stubs the browser's requests, answered `status`, and where it goes. */
+  function stubBrowser(status = 204) {
+    const fetch = vi.fn(() => Promise.resolve(new Response(null, { status })))
+    const assign = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    vi.stubGlobal('location', { ...location, assign })
+    return { fetch, assign }
+  }
+  afterEach(() => vi.unstubAllGlobals())
+
+  async function choose(user: ReturnType<typeof userEvent.setup>, item: string) {
+    await user.click(screen.getByRole('button', { name: 'Account' }))
+    await user.click(screen.getByRole('menuitem', { name: item }))
+  }
+
+  it('offers to log out, here or everywhere', async () => {
+    const user = await start()
+    await user.click(screen.getByRole('button', { name: 'Account' }))
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Log out', 'Log out everywhere…'])
+  })
+
+  it.each([
+    ['Log out', '/api/logout'],
+    ['Log out everywhere…', '/api/logout-everywhere'],
+  ])('%s ends the session, then goes to the login page', async (item, path) => {
+    const user = await start()
+    const { fetch, assign } = stubBrowser()
+    await choose(user, item)
+    if (item.endsWith('…')) await user.click(screen.getByRole('button', { name: 'Log out everywhere' }))
+    await waitFor(() => expect(assign).toHaveBeenCalledWith('/login'))
+    expect(fetch.mock.calls).toEqual([[path, { method: 'POST' }]])
+    expect(server.disconnected).toBe(true)
+  })
+
+  it('asks before logging out everywhere', async () => {
+    const user = await start()
+    const { fetch, assign } = stubBrowser()
+    await choose(user, 'Log out everywhere…')
+    expect(screen.getByRole('alertdialog', { name: 'Log out everywhere' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Keep' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(assign).not.toHaveBeenCalled()
+  })
+
+  it('stays, and says so, if logging out fails', async () => {
+    const user = await start()
+    const { assign } = stubBrowser(502)
+    await choose(user, 'Log out')
+    await screen.findByText('Failed: Could not log out: the server answered 502')
+    expect(assign).not.toHaveBeenCalled()
+    expect(server.disconnected).toBe(false)
+  })
+})
 
 describe('mail', () => {
   it('shows how far an account\'s first sync has got', async () => {
@@ -4961,6 +5017,7 @@ describe('Tab', () => {
       'Menu',
       'Search',
       'Search help',
+      'Account',
       // The nav: its link to the view on show.
       'Inbox3',
       'Select all',
@@ -4994,6 +5051,7 @@ describe('Tab', () => {
     const above = [
       'Menu',
       'Search Lounge',
+      'Account',
       // The nav: its link to the room.
       'LLounge',
       'Tags',

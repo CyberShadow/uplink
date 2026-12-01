@@ -90,6 +90,11 @@
   color: var(--muted);
 }
 
+.accountMenu {
+  display: inline-flex;
+  margin-left: auto;
+}
+
 .content {
   grid-area: content;
   display: flex;

@@ -159,6 +159,19 @@ impl Sessions {
         Ok(true)
     }
 
+    /// Forgets the session `id`: whether there was one.
+    fn revoke(&mut self, id: SessionId) -> rusqlite::Result<bool> {
+        let deleted = self
+            .0
+            .execute("DELETE FROM session WHERE id = ?1", [id.0])?;
+        Ok(deleted > 0)
+    }
+
+    /// Forgets every session: how many there were.
+    fn revoke_all(&mut self) -> rusqlite::Result<usize> {
+        self.0.execute("DELETE FROM session", [])
+    }
+
     /// Forgets the sessions of another credential than `credential`.
     fn keep_credential(&mut self, credential: &Credential) -> rusqlite::Result<()> {
         self.0.execute(
@@ -220,6 +233,22 @@ impl Auth {
             .await;
         self.revoked.send_replace(());
         forgotten.context("forgetting another password's sessions")
+    }
+
+    /// Ends the session `id`.
+    pub async fn revoke(&self, id: SessionId) -> Result<()> {
+        let revoked = self.db(move |sessions| sessions.revoke(id)).await;
+        self.revoked.send_replace(());
+        revoked.context("ending a session")?;
+        Ok(())
+    }
+
+    /// Ends every session.
+    pub async fn revoke_all(&self) -> Result<()> {
+        let revoked = self.db(Sessions::revoke_all).await;
+        self.revoked.send_replace(());
+        revoked.context("ending every session")?;
+        Ok(())
     }
 
     /// The session the request's cookie signs in as, if live.
@@ -485,6 +514,26 @@ pub(crate) async fn session_status() -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
+/// Logs out: ends the request's session.
+pub(crate) async fn logout(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+) -> Response {
+    ended(state.auth.revoke(session.id).await)
+}
+
+/// Logs out everywhere: ends every session.
+pub(crate) async fn logout_everywhere(State(state): State<AppState>) -> Response {
+    ended(state.auth.revoke_all().await)
+}
+
+fn ended(revoked: Result<()>) -> Response {
+    match revoked {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => internal(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,6 +657,22 @@ mod tests {
     }
 
     #[test]
+    fn a_session_revoked_is_over() {
+        let (_dir, mut sessions) = sessions();
+        let a = start(&mut sessions, NOW);
+        let b = start(&mut sessions, NOW);
+        let id = sessions.authenticate(&a, &OF, NOW).unwrap().unwrap();
+        assert!(sessions.revoke(id).unwrap());
+        assert!(!sessions.revoke(id).unwrap());
+        assert_eq!(sessions.authenticate(&a, &OF, NOW).unwrap(), None);
+        assert!(sessions.authenticate(&b, &OF, NOW).unwrap().is_some());
+        start(&mut sessions, NOW);
+        assert_eq!(sessions.revoke_all().unwrap(), 2);
+        assert_eq!(sessions.authenticate(&b, &OF, NOW).unwrap(), None);
+        assert_eq!(count(&sessions), 0);
+    }
+
+    #[test]
     fn the_cookie_is_read_from_among_others() {
         let mut headers = HeaderMap::new();
         headers.append(header::COOKIE, "a=1; uplink-session-x=2".parse().unwrap());
@@ -623,13 +688,18 @@ mod tests {
             .is_err()
     }
 
-    #[tokio::test]
-    async fn a_session_ends_when_the_password_changes() {
-        // password = "testpass", cost = 4
-        let password = "$2b$04$G1zE/xiQeRXdPalTbG/Quu55uU6n5a9ICljrYbTpceT/qklM.0yay";
+    // password = "testpass", cost = 4
+    const PASSWORD_BCRYPT: &str = "$2b$04$G1zE/xiQeRXdPalTbG/Quu55uU6n5a9ICljrYbTpceT/qklM.0yay";
+
+    /// An [`Auth`] of "testpass", in a directory of its own.
+    fn auth() -> (tempfile::TempDir, Auth) {
         let dir = tempfile::tempdir().unwrap();
         let conn = uplink_storage::open_sessions(dir.path()).unwrap();
-        let auth = Auth::new(conn, password.to_owned()).unwrap();
+        (dir, Auth::new(conn, PASSWORD_BCRYPT.to_owned()).unwrap())
+    }
+
+    /// A new session of `auth`'s.
+    async fn log_in(auth: &Auth) -> Session {
         let token = auth
             .login("testpass".to_owned(), String::new(), String::new())
             .await
@@ -637,15 +707,44 @@ mod tests {
             .unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, cookie(&token, false));
-        let session = auth.authenticate(&headers).await.unwrap().unwrap();
+        auth.authenticate(&headers).await.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_session_ends_when_the_password_changes() {
+        let (_dir, auth) = auth();
+        let session = log_in(&auth).await;
         let mut ended = std::pin::pin!(auth.ended(session));
         assert!(goes_on(&mut ended).await);
         // Told of deletions that spare it, it goes on.
-        auth.set_password(password.to_owned()).await.unwrap();
+        auth.set_password(PASSWORD_BCRYPT.to_owned()).await.unwrap();
         assert!(goes_on(&mut ended).await);
         auth.set_password(bcrypt::hash("new", 4).unwrap())
             .await
             .unwrap();
+        assert!(!goes_on(&mut ended).await);
+    }
+
+    #[tokio::test]
+    async fn a_session_ends_when_it_is_revoked() {
+        let (_dir, auth) = auth();
+        let session = log_in(&auth).await;
+        let other = log_in(&auth).await;
+        let mut ended = std::pin::pin!(auth.ended(session));
+        assert!(goes_on(&mut ended).await);
+        auth.revoke(other.id).await.unwrap();
+        assert!(goes_on(&mut ended).await);
+        auth.revoke(session.id).await.unwrap();
+        assert!(!goes_on(&mut ended).await);
+    }
+
+    #[tokio::test]
+    async fn every_session_ends_when_all_are_revoked() {
+        let (_dir, auth) = auth();
+        let session = log_in(&auth).await;
+        let mut ended = std::pin::pin!(auth.ended(session));
+        assert!(goes_on(&mut ended).await);
+        auth.revoke_all().await.unwrap();
         assert!(!goes_on(&mut ended).await);
     }
 }

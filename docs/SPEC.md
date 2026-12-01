@@ -5217,6 +5217,13 @@ if its token's hash is stored, its password is the configured one, and it
 was used within 30 days. Use is recorded at most hourly; an open WebSocket
 is use. Starting a session deletes those idle too long.
 
+**Logging out**, from the app's account menu (§16.1): `POST /api/logout`
+ends the request's session, `POST /api/logout-everywhere` every one, both
+answered `204`; the browser then goes to `/login`, its connection ended
+first. The cookie is left to it, as it names no session. The WebSockets of
+the sessions ended close at once (code 4003, §5.1), which has their tabs
+go to the login page by themselves.
+
 **Changing the password** ends every session, whether the server is running
 (§3.3), which closes their WebSockets at once (code 4003, §5.1), or not.
 bcrypt salts every hash, so hashing the same password anew does too.
@@ -6034,6 +6041,9 @@ not be labels themselves, each foldable. What is folded is kept in the
 browser (`localStorage`): it is the view's, not the mailbox's. A Matrix
 account's rooms nest in its spaces (§9.5), each foldable; folded, a
 space counts what is unread in its rooms.
+
+The header's end has the account menu: logging out, here or everywhere,
+which asks first (§13.1).
 
 Narrow (under 720 px wide, as a phone), the nav is a drawer, opened from
 a menu button in the header and closed by going anywhere; message rows

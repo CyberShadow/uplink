@@ -1375,7 +1375,38 @@ def auth(page):
     expect(page).to_have_url(url + "/todos")
     # The app, loaded: its to-dos' view.
     expect(page.get_by_label("New to-do")).to_be_attached()
+
+    log_out(page, "Log out")
+    expect(page).to_have_url(url + "/login")
+    page.goto(url + "/")
+    expect(page).to_have_url(url + "/login?next=%2F")
+
+    # Another browser, signed in beside this one.
+    other = new_page()
+    sign_in(page)
+    sign_in(other)
+    other.goto(url + "/todos")
+    expect(other.get_by_label("New to-do")).to_be_attached()
+    log_out(page, "Log out everywhere…")
+    page.get_by_role("alertdialog").get_by_role("button", name="Log out everywhere").click()
+    expect(page).to_have_url(url + "/login")
+    signed_out(other, "/login?next=%2Ftodos")
+    log_in(other, os.environ["UPLINK_PASSWORD"])
+    expect(other).to_have_url(url + "/todos")
     return {}
+
+
+def log_out(page, item):
+    page.get_by_role("button", name="Account", exact=True).click()
+    page.get_by_role("menuitem", name=item, exact=True).click()
+
+
+def signed_out(page, path):
+    """The page, its session ended elsewhere, goes to the login page by
+    itself."""
+    expect(page).to_have_url(os.environ["UPLINK_URL"] + path, timeout=10000)
+    # The browser's report of the refusal that told it.
+    errors[:] = [e for e in errors if "401" not in e]
 
 
 STEPS = {
@@ -1383,22 +1414,26 @@ STEPS = {
     for f in [layout_fixture, read, archive, undo, label, search, reply, matrix, todos, home, home_mobile, history, trash, attachment, tabs, room_draft, hostile, hostile_matrix, room_history, room_keys, layout, auth]
 }
 
-step = STEPS[sys.argv[1]]
-with sync_playwright() as p:
-    browser = getattr(p, sys.argv[2] if len(sys.argv) > 2 else "chromium").launch()
-    context_options = {}
+
+def new_page(**options):
+    """A page of a browser of its own, signed out, whose errors fail the
+    step."""
     if step is layout:
-        context_options.update(is_mobile=True, has_touch=True, device_scale_factor=1, color_scheme="light")
-    context = browser.new_context(
-        ignore_https_errors=True,
-        viewport=PHONE if step is layout else {"width": 1200, "height": 600},
-        **context_options,
-    )
-    page = context.new_page()
-    errors = []
+        options.update(viewport=PHONE, is_mobile=True, has_touch=True, device_scale_factor=1, color_scheme="light")
+    else:
+        options.update(viewport={"width": 1200, "height": 600})
+    page = browser.new_context(ignore_https_errors=True, **options).new_page()
     if step is not layout:
         page.on("console", lambda m: m.type in ("error", "warning") and errors.append(f"{m.text} at {m.location['url']}"))
     page.on("pageerror", lambda e: errors.append(str(e)))
+    return page
+
+
+step = STEPS[sys.argv[1]]
+with sync_playwright() as p:
+    browser = getattr(p, sys.argv[2] if len(sys.argv) > 2 else "chromium").launch()
+    errors = []
+    page = new_page()
     # `auth` signs in itself; the fixture's pages are its own.
     if step not in (layout_fixture, auth):
         sign_in(page)

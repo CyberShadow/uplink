@@ -24,6 +24,8 @@ export interface Services {
   status: ReadonlySignal<Status>
   /** Says what the tab attends (SPEC §12.15). */
   attend(place: Place | null): void
+  /** Ends the tab's connection, for good. */
+  disconnect(): void
 }
 
 export const ServicesContext = createContext<Services | null>(null)
