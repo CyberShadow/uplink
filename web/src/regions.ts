@@ -58,6 +58,18 @@ export function enterRegion(name: RegionName): boolean {
   return region !== undefined && enter(region)
 }
 
+/** Regions, in the order they show. */
+const inOrder = (some: Region[]) =>
+  some.sort((a, b) => (a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
+
+/** Gives the view the focus, as `→` from the nav: its first region that
+ * takes it (a room's timeline), or else the view as a whole. */
+export function enterView() {
+  const main = regions.find((r) => r.name === 'main')!
+  const within = inOrder(regions.filter((r) => r !== main && main.element.contains(r.element)))
+  for (const region of [...within, main]) if (enter(region)) return
+}
+
 /** Moves the focus to the region `by` after the one that has it, in the
  * order they show, around; from none of them (at rest in a room, whose
  * messages have it with none chosen), to the first within the view, or
@@ -66,9 +78,7 @@ export function cycleRegion(by: 1 | -1) {
   const main = regions.find((r) => r.name === 'main')!
   const within = (r: Region) => main.element.contains(r.element)
   const whole = !regions.some((r) => r !== main && within(r))
-  const stops = regions
-    .filter((r) => r !== main || whole)
-    .sort((a, b) => (a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
+  const stops = inOrder(regions.filter((r) => r !== main || whole))
   let at = stops.findIndex((r) => r.element.contains(document.activeElement))
   if (at === -1) {
     const first = stops.findIndex(within)

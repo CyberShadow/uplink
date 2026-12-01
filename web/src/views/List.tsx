@@ -4,7 +4,8 @@
 // controls of the cursor's row, which Tab goes through next.
 
 import { type ComponentChildren, type RefObject } from 'preact'
-import { useRegion, useStops } from '../regions'
+import { useKeymap } from '../keymap'
+import { enterRegion, useRegion, useStops } from '../regions'
 import { useRest } from '../rest'
 import styles from './List.module.css'
 
@@ -33,6 +34,8 @@ export function List(props: {
   useRest(list)
   useRegion('list', list, () => list.current!.focus({ preventScroll: true }))
   useStops(list, ROW, () => list.current!.querySelector('[aria-current]'), 'always')
+  // To the nav, beside it.
+  useKeymap({ left: () => enterRegion('nav') }, { focus: list })
   const Tag = props.tag
   return (
     <Tag

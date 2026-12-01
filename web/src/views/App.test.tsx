@@ -122,6 +122,38 @@ describe('mail', () => {
     expect(nav.getByRole('link', { name: 'Family' })).toBeTruthy()
   })
 
+  it('moves between the nav and the view by ← and →, which fold and unfold it as a tree', async () => {
+    server.addAccount('home', ['Family', 'Family/Kids'])
+    const user = await start()
+    const nav = within(screen.getByRole('navigation'))
+    const messages = screen.getByRole('listbox', { name: 'Messages' })
+    const kids = () => nav.queryByRole('link', { name: 'Kids' })
+    // From the list, ← goes to the nav, at the view on show; → back.
+    await user.keyboard('{ArrowLeft}')
+    expect(document.activeElement!.getAttribute('aria-current')).toBe('page')
+    expect(location.pathname).toBe('/mail/work/INBOX')
+    await user.keyboard('{ArrowRight}')
+    expect(document.activeElement).toBe(messages)
+    // ← goes up to the node a link is in, then folds it; → unfolds it,
+    // then goes on into the view.
+    kids()!.focus()
+    await user.keyboard('{ArrowLeft}')
+    expect(document.activeElement).toBe(nav.getByRole('button', { name: 'Collapse Family' }))
+    await user.keyboard('{ArrowLeft}')
+    expect(kids()).toBeNull()
+    expect(document.activeElement).toBe(nav.getByRole('button', { name: 'Expand Family' }))
+    await user.keyboard('{ArrowRight}')
+    expect(kids()).toBeTruthy()
+    expect(document.activeElement).toBe(nav.getByRole('button', { name: 'Collapse Family' }))
+    await user.keyboard('{ArrowRight}')
+    expect(document.activeElement).toBe(messages)
+    // A link to another view, → opens, as Enter.
+    const href = kids()!.getAttribute('href')
+    kids()!.focus()
+    await user.keyboard('{ArrowRight}')
+    await waitFor(() => expect(location.pathname).toBe(href))
+  })
+
   it('opens the first Inbox, with labels in the nav', async () => {
     await start()
     expect(location.pathname).toBe('/mail/work/INBOX')
@@ -2190,6 +2222,15 @@ describe('matrix', () => {
     await user.keyboard('{Shift>}{F6}{/Shift}k{Shift>}{F6}{/Shift}')
     expect(document.activeElement).toBe(here())
     await user.keyboard('{F6}')
+    expect(document.activeElement).toBe(line(first))
+    // ←, from its messages, goes to the nav, beside them; → back.
+    await user.keyboard('{ArrowLeft}')
+    expect(document.activeElement).toBe(here())
+    await user.keyboard('{ArrowRight}')
+    expect(document.activeElement).toBe(line(first))
+    await user.keyboard('{Escape}{ArrowLeft}')
+    expect(document.activeElement).toBe(here())
+    await user.keyboard('{ArrowRight}')
     expect(document.activeElement).toBe(line(first))
 
     // In the nav, j/k and Home/End move among its links, and what folds

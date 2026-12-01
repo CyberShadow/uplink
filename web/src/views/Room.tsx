@@ -254,6 +254,8 @@ function Timeline(props: { room: Room; panel: Panel; at: RoomEventId | null; fir
   // Make the scroller focusable before registering it as the rest spot.
   useStops(scroller, LINE, (last) => last?.closest(LINE) ?? null, 'empty')
   useRest(scroller)
+  // From its messages, to the nav, beside them.
+  useKeymap({ left: () => enterRegion('nav') }, { focus: scroller })
   const reading = useReading(room, events, me, listed, scroller)
   const behind = reading.behind.length > 0 || reading.more
   useKeymap({

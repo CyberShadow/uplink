@@ -6,7 +6,7 @@ import { matchRoomRoute } from '../roomRoutes'
 import { date, dateTime, duration } from '../format'
 import { historyProgress } from '../matrix'
 import { keepFocus, returnFocus, useKeymap } from '../keymap'
-import { stopKeys, useRegion, useStops } from '../regions'
+import { enterView, stopKeys, useRegion, useStops } from '../regions'
 import type { Account, Failing, Label, ListingProgress, MailProvider, Mark, MatrixAccount, Place, Room, RoomId } from '../generated/protocol'
 import { isInbox, markOf, NONE, shows, strongest } from '../marks'
 import { bySpaceOrder, moveSpace } from '../spaceOrder'
@@ -204,6 +204,14 @@ const spaceFold = (room: Room) => `matrix:${room.account}:${room.room_id}`
 /** What the nav's keys move among. */
 const STOPS = 'a[href], button'
 
+/** A node of the nav's tree: an account's section, a view, a label, a
+ * room or a space. */
+const NODE = 'li, section'
+
+/** What folds a node, if it has what to fold. */
+const foldOf = (node: Element | null) =>
+  node?.querySelector<HTMLElement>(':scope > button[aria-expanded], :scope > h2 > button[aria-expanded]') ?? null
+
 /** Whether the nav links to the room: a joined space it only nests. */
 export const linksTo = (room: Room) => !(room.space && room.membership === 'joined')
 
@@ -355,7 +363,28 @@ export function Nav(props: { open: boolean }) {
   const shown = () => nav.current!.querySelector<HTMLElement>('a[aria-current]') ?? stops().at(0) ?? null
   useRegion('nav', nav, () => shown()?.focus())
   useStops(nav, STOPS, (last) => last?.closest(STOPS) ?? shown(), null)
-  useKeymap(stopKeys(stops), { focus: nav })
+  // As a tree's, ← and → fold and unfold the node of what has the
+  // focus; folded, → unfolds it, and then goes on into the view, by the
+  // link, opened if not on show; ← goes up to the node it is in.
+  useKeymap(
+    {
+      ...stopKeys(stops),
+      right: () => {
+        const at = document.activeElement as HTMLElement
+        const fold = foldOf(at.closest(NODE))
+        if (fold?.getAttribute('aria-expanded') === 'false') fold.click()
+        else if (at.matches('a[href]:not([aria-current])')) at.click()
+        else enterView()
+      },
+      left: () => {
+        const node = (document.activeElement as HTMLElement).closest(NODE)
+        const fold = foldOf(node)
+        if (fold?.getAttribute('aria-expanded') === 'true') fold.click()
+        else foldOf(node?.parentElement?.closest(NODE) ?? null)?.focus()
+      },
+    },
+    { focus: nav },
+  )
   useKeymap({
     navNext: step(1, false),
     navPrevious: step(-1, false),

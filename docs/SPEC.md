@@ -4350,6 +4350,18 @@ as a native list does), `Enter` chooses and `Esc` closes.
   the arrows move among its links, lines or controls, `Home`/`End` to
   the first and last, as in a timeline; `Enter` is the control's own. A
   player that has the focus keeps the arrows and Space, to seek and play.
+- **`←`/`→` move between the columns** the regions make, as `↑`/`↓`
+  within them (a room's lines and its box, below): the nav, the view,
+  and the panel beside a room. From a view's list or a room's messages
+  (not an open conversation, where they scroll), `←` goes to the nav, at
+  the view on show; from it, `→` back into the view (its first region
+  that takes the focus, where the focus was in it last). The nav is a
+  tree, as ARIA's: on what folds or is folded within (an account, a
+  label with labels nested, a space), `→` unfolds it, and once unfolded
+  goes on into the view; on a link to another view, opens it, as
+  `Enter`; `←` folds it, and once folded, or on what does not fold,
+  goes up to what it is within. Narrow, the nav hidden in its drawer,
+  `←` does nothing.
 - **Something always has the focus**, which rests (`web/src/rest.ts`)
   where the view's keys are: on a view's list as a whole, as Gmail's
   (`List`: mail's, home's, to-dos', history's), whose keys move a cursor
