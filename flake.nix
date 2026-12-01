@@ -328,9 +328,6 @@
             mkdir $out
           '';
         } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
-          # Builds, and is static.
-          static = uplinkStatic;
-
           # NixOS VM tests (SPEC §15.10).
           integration-gmail = import ./nix/tests/gmail.nix {
             inherit pkgs emulate;

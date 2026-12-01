@@ -22,6 +22,7 @@ let
     strictDeps = true;
     nativeBuildInputs = [ pkgs.buildPackages.pkg-config ];
     buildInputs = [ pkgs.pkgsStatic.sqlite ];
+    CARGO_PROFILE = "dist";
     cargoExtraArgs = "--locked --bin uplink";
   };
 in
