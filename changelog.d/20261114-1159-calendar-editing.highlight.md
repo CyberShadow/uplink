@@ -6,4 +6,4 @@ An event that is a meeting request offers Accept, Tentative and Decline. Like ev
 
 Your app registration needs the `Calendars.ReadWrite` permission in place of `Calendars.Read`.
 
-Commits: a0f8b0f ef22458 2ba0ec4
+Commits: a0f8b0f1b1c0ea28e876e76cc6c8b132daf6481c ef22458220740b1111b051745f9e4dc7258dccaa 2ba0ec41bcfbc3ed9a5a9ba86d3514c147a366a8
