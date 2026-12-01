@@ -8,3 +8,4 @@ crates/uplink-server/static/*
 !crates/uplink-server/static/.gitkeep
 /data/
 /uplink.yaml
+/CLAUDE.local.md
