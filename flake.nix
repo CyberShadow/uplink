@@ -12,6 +12,12 @@
   };
 
   outputs = { self, nixpkgs, flake-utils, crane, rust-overlay }:
+    let
+      # A clean Git checkout with its full history has a revCount; a dirty
+      # tree, a shallow clone or a tarball has none, and gives builds
+      # without a version.
+      releaseVersion = if self ? revCount then "0.0.${toString self.revCount}" else null;
+    in
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = import nixpkgs {
@@ -128,6 +134,7 @@
           inherit nixpkgs system rust-overlay crane;
           src = cargoSrc;
           web = uplinkWeb;
+          version = releaseVersion;
         };
 
         # ── backend tests ──────────────────────────────────────────────────
@@ -327,6 +334,24 @@
             pnpm test
             mkdir $out
           '';
+
+          # changelog.d/'s fragments, which release notes are made from,
+          # and the notes' generator.
+          release-notes = pkgs.runCommand "uplink-release-notes" {
+            nativeBuildInputs = [ pkgs.nodejs pkgs.git ];
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./changelog.d
+                ./nix/release/notes.mjs
+                ./nix/release/notes.test.mjs
+              ];
+            };
+          } ''
+            node "$src/nix/release/notes.mjs" --check "$src/changelog.d"
+            node --test "$src/nix/release/notes.test.mjs"
+            touch "$out"
+          '';
         } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
           # NixOS VM tests (SPEC §15.10).
           integration-gmail = import ./nix/tests/gmail.nix {
@@ -356,6 +381,13 @@
           screenshots = import ./nix/screenshots {
             inherit pkgs emulate;
             uplinkModule = self.nixosModules.default;
+          };
+        } // pkgs.lib.optionalAttrs (pkgs.stdenv.isLinux && releaseVersion != null) {
+          # A GitHub release's assets (.github/workflows/release.yml).
+          release = import ./nix/release {
+            inherit pkgs;
+            static = uplinkStatic;
+            version = releaseVersion;
           };
         };
 

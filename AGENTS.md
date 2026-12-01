@@ -20,13 +20,16 @@ with a blank line and a required Markdown body explaining what changed and
 how to use it. Write each paragraph on one line.
 Keep the body self-contained: close every code fence, HTML block, and comment,
 and use inline links because reference definitions apply to the whole document.
-Use an optional final `Commits:` line with commit hashes or ranges to override
-the automatic link to the commit that added the fragment.
+Use an optional final `Commits:` line with full commit hashes or ranges to
+override the automatic link to the commit that added the fragment.
+Preview the release notes with
+`GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=CyberShadow/uplink node nix/release/notes.mjs . v0.0.99999`
+(fragments are read from `HEAD`).
 
 When changing something with an unreleased fragment, edit that fragment.
-Omit entries for bugs introduced and fixed before release. A fragment is
-released once a published release includes it; until the first release,
-none is.
+Omit entries for bugs introduced and fixed before release. Every push to
+`master` on GitHub publishes a release, so a fragment is released once it
+is there.
 
 For `breaking` changes, explain what users must do. Breaking changes include
 renamed, removed or newly required `uplink.yaml` keys, changed CLI commands or

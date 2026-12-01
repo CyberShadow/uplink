@@ -1,0 +1,126 @@
+name: Release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # The full history: Nix counts it for the version.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - name: Read release version
+        id: version
+        shell: bash
+        run: |
+          version=$(nix eval --raw .#release.version)
+          if [[ ! "$version" =~ ^0\.0\.[0-9]+$ ]]; then
+            printf 'Expected a Git-derived uplink version, got %s\n' "$version" >&2
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - name: Generate release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: nix shell nixpkgs#nodejs -c node nix/release/notes.mjs . "v$VERSION" > "$RUNNER_TEMP/notes.md"
+      - name: Build release archive
+        run: nix build .#release
+      - name: Stage release assets
+        run: |
+          mkdir release-assets
+          cp result/uplink-linux-x86_64.tar.xz result/uplink-linux-x86_64.tar.xz.sha256 "$RUNNER_TEMP/notes.md" release-assets/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-assets
+          path: release-assets/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: uplink-release-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-assets
+      - name: Publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          repo="repos/$GH_REPO"
+          ref=$(gh api "$repo/git/matching-refs/tags/$tag" --jq \
+            '.[] | select(.ref == "refs/tags/'"$tag"'") | .object')
+          if [[ -n "$ref" ]]; then
+            while [[ $(jq -r '.type' <<< "$ref") == tag ]]; do
+              ref=$(gh api "$repo/git/tags/$(jq -r '.sha' <<< "$ref")" --jq '.object')
+            done
+            if ! jq -e --arg sha "$GITHUB_SHA" '.type == "commit" and .sha == $sha' <<< "$ref" > /dev/null; then
+              printf 'Tag %s points to %s, expected commit %s\n' "$tag" "$(jq -r '.sha' <<< "$ref")" "$GITHUB_SHA" >&2
+              exit 1
+            fi
+          fi
+
+          release=$(gh api --paginate "$repo/releases?per_page=100" --jq \
+            '.[] | select(.tag_name == "'"$tag"'") | {id, draft}' |
+            jq -sc 'sort_by(.draft) | first // empty')
+          if [[ -n "$release" ]] && jq -e '.draft == false' <<< "$release" > /dev/null; then
+            printf 'Release %s already exists\n' "$tag"
+            exit 0
+          fi
+
+          sha256sum -c uplink-linux-x86_64.tar.xz.sha256
+          if [[ -n "$release" ]]; then
+            gh api --method DELETE "$repo/releases/$(jq -r '.id' <<< "$release")"
+          fi
+          # GitHub can reject tag creation for superseded commits that change workflows because this token lacks workflow write access.
+          gh release create "$tag" uplink-linux-x86_64.tar.xz uplink-linux-x86_64.tar.xz.sha256 \
+            --target "$GITHUB_SHA" --latest=false --title "$tag" --notes-file notes.md
+
+  promote:
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: uplink-release-promotion
+      cancel-in-progress: false
+    steps:
+      - name: Promote newest published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          current=$(gh api graphql -f owner="${GH_REPO%/*}" -f name="${GH_REPO#*/}" -f query="
+            query(\$owner: String!, \$name: String!) {
+              repository(owner: \$owner, name: \$name) { latestRelease { tagName } }
+            }" --jq '.data.repository.latestRelease.tagName // empty')
+          newest=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq \
+            '.[] | select(.draft == false and .prerelease == false) | .tag_name
+            | select(test("^v0[.]0[.](0|[1-9][0-9]*)$"))' | sort -V | tail -n 1)
+          if [[ -n "$newest" && "$newest" != "$current" ]]; then
+            if [[ "$current" =~ ^v0\.0\.(0|[1-9][0-9]*)$ ]] &&
+                ! printf '%s\n' "$current" "$newest" | sort -V -C; then
+              exit 0
+            fi
+            gh release edit "$newest" --latest
+          fi

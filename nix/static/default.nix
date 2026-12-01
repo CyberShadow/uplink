@@ -1,6 +1,7 @@
 # uplink as one static (musl) executable, with the web UI built in: what a
 # binary release ships, running on any Linux of its architecture, without Nix.
-{ nixpkgs, system, rust-overlay, crane, src, web }:
+# `version`, a release's, or null: what `uplink --version` reports.
+{ nixpkgs, system, rust-overlay, crane, src, web, version }:
 let
   # Not pkgsStatic: its -static would reach the compiler that crane links
   # build scripts with too (both are in nativeBuildInputs, reading the same
@@ -28,6 +29,7 @@ let
 in
 craneLib.buildPackage (commonArgs // {
   pname = "uplink-static";
+  version = if version == null then "unknown" else version;
   cargoArtifacts = craneLib.buildDepsOnly (commonArgs // {
     pname = "uplink-static";
     extraDummyScript = ''
@@ -52,4 +54,7 @@ craneLib.buildPackage (commonArgs // {
   '';
 
   meta.mainProgram = "uplink";
+} // nixpkgs.lib.optionalAttrs (version != null) {
+  # Not in commonArgs: the dependencies' build would change with it.
+  UPLINK_VERSION = version;
 })

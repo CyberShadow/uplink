@@ -20,7 +20,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// uplink — self-hosted personal communication hub.
 #[derive(Parser)]
-#[command(version)]
+// Release builds are stamped with their version; others have none.
+#[command(name = "uplink", version = option_env!("UPLINK_VERSION").unwrap_or("unknown"))]
 struct Cli {
     /// The configuration file.
     #[arg(long, global = true, default_value = "uplink.yaml")]
