@@ -31,6 +31,9 @@ export const BACKOFF_MS = [250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000]
 
 export type Status = 'connecting' | 'open'
 
+/** What the server answers a tab whose connection is lost. */
+type Answered = 'up' | 'down' | 'signed-out'
+
 /** The server refused a request. */
 export class RequestError extends Error {
   constructor(readonly error: ServerError) {
@@ -54,6 +57,9 @@ export interface Handlers {
    * another build than the server's, and should load anew. The
    * connection is not tried again. */
   outdated(): void
+  /** The server answers that the tab is no longer signed in: it should
+   * go to the login page. The connection is not tried again. */
+  signedOut(): void
   /** A log entry, replayed or live, in log order. */
   entry(entry: LogEntry): void
   /** A notice of the moment, live only (SPEC §5.5). */
@@ -463,33 +469,45 @@ export class Connection implements Requester, Subscriber {
   }
 
   /** Connects again, after the backoff, once the server answers over
-   * HTTP. A WebSocket that fails to connect makes Firefox delay the next
-   * to the same host and path, longer each time (up to a minute, RFC 6455
-   * §7.2.3), unseen: tried while the server is down, they would hold
-   * the connection back long after it is up again. The first connection
-   * goes ahead, as the page was just loaded from the server. */
+   * HTTP, unless it answers that we are signed out. A WebSocket that fails
+   * to connect makes Firefox delay the next to the same host and path,
+   * longer each time (up to a minute, RFC 6455 §7.2.3), unseen: tried
+   * while the server is down, they would hold the connection back long
+   * after it is up again. The first connection goes ahead, as the page was
+   * just loaded from the server. */
   private retry() {
     const delay = BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)]
     this.attempt++
     this.reconnect = setTimeout(() => {
-      void this.answers().then((up) => {
+      void this.answers().then((answered) => {
         if (this.disposed) return
-        if (up) this.connect()
-        else this.retry()
+        switch (answered) {
+          case 'up':
+            this.connect()
+            break
+          case 'down':
+            this.retry()
+            break
+          case 'signed-out':
+            this.handlers.signedOut()
+            break
+        }
       })
     }, delay)
   }
 
-  /** Whether the server answers: not a proxy in front of it, which tells
-   * of its being down with an error. */
-  private async answers(): Promise<boolean> {
-    const page = new URL('/', this.url.replace(/^ws/, 'http'))
+  /** Whether the server answers, and whether we are still signed in. A
+   * proxy in front of it tells of its being down with an error. */
+  private async answers(): Promise<Answered> {
+    const session = new URL('/api/session', this.url.replace(/^ws/, 'http'))
+    let status: number
     try {
-      return (await fetch(page, { method: 'HEAD', cache: 'no-store' })).ok
+      status = (await fetch(session, { method: 'GET', cache: 'no-store' })).status
     } catch {
       // Not reached.
-      return false
+      return 'down'
     }
+    return status === 204 ? 'up' : status === 401 ? 'signed-out' : 'down'
   }
 
   private startHeartbeat() {

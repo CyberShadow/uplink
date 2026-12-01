@@ -7,9 +7,8 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use hyper::body::Incoming;
 use outbox::Outbox;
 use rust_embed::Embed;
@@ -20,7 +19,7 @@ use std::{
     io::BufReader,
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 use tokio::net::TcpListener;
@@ -41,11 +40,13 @@ use uplink_storage::seal::MasterKey;
 use uplink_todos::service::Todos;
 use uplink_tx_log::{Dispatcher, LogReader, Registry, UndoError};
 
+mod auth;
 mod badges;
 mod items;
 mod outbox;
 mod remote_image;
 mod seen;
+use auth::{Auth, Peer, Session};
 use remote_image::RemoteImages;
 
 /// How far a session may lag the live stream before it is disconnected.
@@ -65,59 +66,9 @@ struct StaticFiles;
 
 #[derive(Clone)]
 struct AppState {
-    gate: Gate,
+    auth: Auth,
     services: Services,
     remote_images: RemoteImages,
-}
-
-/// Basic auth's check. bcrypt takes about 200 ms by design, and a browser
-/// sends the password with every request: it is checked by bcrypt once,
-/// then by the digest of the password it accepted, which a change of the
-/// configured password voids.
-#[derive(Clone)]
-struct Gate {
-    password_bcrypt: Arc<ArcSwap<String>>,
-    accepted: Arc<Mutex<Option<Accepted>>>,
-}
-
-struct Accepted {
-    /// The configured hash it was checked against.
-    password_bcrypt: String,
-    digest: [u8; 32],
-}
-
-impl Gate {
-    fn new(password_bcrypt: Arc<ArcSwap<String>>) -> Gate {
-        Gate {
-            password_bcrypt,
-            accepted: Arc::new(Mutex::new(None)),
-        }
-    }
-
-    async fn admits(&self, password: &str) -> bool {
-        let configured = self.password_bcrypt.load_full();
-        let digest: [u8; 32] = sha2::Sha256::digest(password.as_bytes()).into();
-        let known = self.accepted.lock().unwrap().as_ref().is_some_and(|a| {
-            a.password_bcrypt == *configured
-                && bool::from(subtle::ConstantTimeEq::ct_eq(&a.digest[..], &digest[..]))
-        });
-        if known {
-            return true;
-        }
-        let (password, hash) = (password.to_owned(), String::clone(&configured));
-        // Off the async threads, which it would hold up.
-        let verified = tokio::task::spawn_blocking(move || bcrypt::verify(password, &hash))
-            .await
-            .expect("bcrypt does not panic");
-        if !matches!(verified, Ok(true)) {
-            return false;
-        }
-        *self.accepted.lock().unwrap() = Some(Accepted {
-            password_bcrypt: String::clone(&configured),
-            digest,
-        });
-        true
-    }
 }
 
 /// Runs the server for the config at `config_path` until it fails.
@@ -352,10 +303,13 @@ pub async fn serve_with_listener(
         .transpose()?
         .map(|tls| Arc::new(ArcSwap::from(tls)));
 
-    let password_bcrypt = Arc::new(ArcSwap::from_pointee(config.server.password_bcrypt.clone()));
+    let auth = Auth::new(
+        uplink_storage::open_sessions(&config.data_dir)?,
+        config.server.password_bcrypt.clone(),
+    )?;
 
     let state = AppState {
-        gate: Gate::new(password_bcrypt.clone()),
+        auth,
         services,
         remote_images: RemoteImages::new(remote_image::public),
     };
@@ -374,7 +328,7 @@ pub async fn serve_with_listener(
         rx,
         config_path,
         tls_holder.clone(),
-        password_bcrypt.clone(),
+        state.auth.clone(),
         state.services.clone(),
         state.remote_images.clone(),
     ));
@@ -426,8 +380,10 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let io = hyper_util::rt::TokioIo::new(stream);
-    let hyper_service =
-        hyper::service::service_fn(move |req: Request<Incoming>| app.clone().call(req));
+    let hyper_service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
+        req.extensions_mut().insert(Peer(peer_addr));
+        app.clone().call(req)
+    });
     let result = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new())
         .serve_connection_with_upgrades(io, hyper_service)
         .await;
@@ -440,7 +396,7 @@ async fn config_reload_task(
     mut rx: tokio::sync::broadcast::Receiver<ConfigChanged>,
     config_path: PathBuf,
     tls_holder: Option<Arc<ArcSwap<ServerConfig>>>,
-    password_bcrypt: Arc<ArcSwap<String>>,
+    auth: Auth,
     services: Services,
     remote_images: RemoteImages,
 ) {
@@ -451,7 +407,7 @@ async fn config_reload_task(
                     event,
                     &config_path,
                     tls_holder.as_ref(),
-                    &password_bcrypt,
+                    &auth,
                     &services,
                     &remote_images,
                 )
@@ -469,7 +425,7 @@ async fn handle_config_changed(
     event: ConfigChanged,
     config_path: &Path,
     tls_holder: Option<&Arc<ArcSwap<ServerConfig>>>,
-    password_bcrypt: &Arc<ArcSwap<String>>,
+    auth: &Auth,
     services: &Services,
     remote_images: &RemoteImages,
 ) {
@@ -512,10 +468,11 @@ async fn handle_config_changed(
             }
         },
         ConfigSection::Password => match Config::load(config_path) {
-            Ok(cfg) => {
-                password_bcrypt.store(Arc::new(cfg.server.password_bcrypt));
-                info!("config: password reloaded");
-            }
+            Ok(cfg) => match auth.set_password(cfg.server.password_bcrypt).await {
+                Ok(()) => info!("config: password reloaded"),
+                // They are refused all the same, being of the old one.
+                Err(e) => tracing::error!("config: password reloaded, but {e:#}"),
+            },
             Err(e) => {
                 tracing::error!("config: password reload failed, keeping old config: {e:#}");
             }
@@ -636,19 +593,23 @@ fn build_app(state: AppState) -> Router {
                     .expect("fits in usize"),
             )),
         )
+        .route("/api/session", get(auth::session_status))
         .fallback(static_file_handler)
         .layer(middleware::from_fn_with_state(
             state.clone(),
-            basic_auth_middleware,
+            auth::require_session,
         ))
+        // After the layer: signing in needs no session.
+        .route("/login", get(auth::login_page).post(auth::login_submit))
         .layer(middleware::from_fn(cross_site_middleware))
         .with_state(state)
 }
 
-/// Requests of other sites' pages, refused, before basic auth: the
-/// browser would send the credentials it has for uplink's origin, so a
-/// page elsewhere could otherwise open the WebSocket and act as the user,
-/// post to the API, or probe it with `<img>` (SPEC §13.1). Going to
+/// Requests of other sites' pages, refused, before the session is asked
+/// after: the browser would send its session cookie with some (a sibling
+/// site's, say), so a page elsewhere could otherwise open the WebSocket and
+/// act as the user, post to the API, or probe it with `<img>` (SPEC §13.1).
+/// Going to
 /// uplink, by a link to the app or a download, stays. As the browser
 /// tells (`Sec-Fetch-*`, and a WebSocket's `Origin`); a request without
 /// it is no browser's, or a browser's that predates it (Safari before
@@ -669,7 +630,7 @@ fn admitted(req: &Request) -> bool {
         // the authority asked for (as a proxy in front is to keep it).
         return match get("origin") {
             None => true,
-            Some(origin) => origin.split_once("://").map(|(_, authority)| authority) == get("host"),
+            Some(origin) => get("host").is_some_and(|host| auth::same_authority(origin, host)),
         };
     }
     match get("sec-fetch-site") {
@@ -1102,6 +1063,9 @@ async fn index_handler(State(state): State<AppState>) -> impl IntoResponse {
         [
             (header::CONTENT_TYPE, mime.to_owned()),
             (header::CONTENT_SECURITY_POLICY, csp),
+            // Asked for again, by going back too, so that a session over
+            // is seen to be.
+            (header::CACHE_CONTROL, "no-store".to_owned()),
         ],
         body,
     )
@@ -1110,6 +1074,7 @@ async fn index_handler(State(state): State<AppState>) -> impl IntoResponse {
 
 async fn ws_handler(
     State(state): State<AppState>,
+    Extension(session): Extension<Session>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
@@ -1129,10 +1094,16 @@ async fn ws_handler(
         )
             .into_response();
     }
+    let ended = state.auth.ended(session);
     ws.protocols([uplink_realtime::PROTOCOL])
         .on_upgrade(move |socket| async move {
-            uplink_realtime::run_session(socket, state.services.dispatcher.hub(), &state.services)
-                .await
+            uplink_realtime::run_session(
+                socket,
+                state.services.dispatcher.hub(),
+                &state.services,
+                ended,
+            )
+            .await
         })
 }
 
@@ -1537,67 +1508,10 @@ async fn static_file_handler(state: State<AppState>, uri: Uri) -> Response {
         )
             .into_response();
     }
-    if path.starts_with("assets/") || path.starts_with("api/") {
+    if !auth::page(uri.path()) {
         return StatusCode::NOT_FOUND.into_response();
     }
     index_handler(state).await.into_response()
-}
-
-/// The app's icons, which are not asked for with the credentials: the
-/// browser fetches a notification's icon apart from the page (Firefox
-/// prompts for them, and shows the notification without it), as it does
-/// the manifest's. They are the repository's, and tell nothing.
-const PUBLIC_PATHS: &[&str] = &[
-    "/logo.svg",
-    "/logo-192.png",
-    "/logo-512.png",
-    "/logo-maskable-512.png",
-    "/apple-touch-icon.png",
-];
-
-async fn basic_auth_middleware(
-    axum::extract::State(state): axum::extract::State<AppState>,
-    req: Request,
-    next: Next,
-) -> Response {
-    if req.method() == Method::GET && PUBLIC_PATHS.contains(&req.uri().path()) {
-        return next.run(req).await;
-    }
-
-    let Some(auth) = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Basic "))
-    else {
-        return unauthorized();
-    };
-
-    let Ok(decoded_bytes) = BASE64.decode(auth.trim()) else {
-        return unauthorized();
-    };
-    let Ok(decoded) = String::from_utf8(decoded_bytes) else {
-        return unauthorized();
-    };
-    // Any user name will do: only the password is configured.
-    let Some((_, password)) = decoded.split_once(':') else {
-        return unauthorized();
-    };
-
-    if state.gate.admits(password).await {
-        next.run(req).await
-    } else {
-        unauthorized()
-    }
-}
-
-fn unauthorized() -> Response {
-    (
-        StatusCode::UNAUTHORIZED,
-        [(header::WWW_AUTHENTICATE, r#"Basic realm="uplink""#)],
-        "Unauthorized\n",
-    )
-        .into_response()
 }
 
 /// Load cert+key PEM files and build a `rustls::ServerConfig`.
@@ -1636,6 +1550,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use http_body_util::BodyExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tower::ServiceExt;
 
     // password = "testpass", cost = 4 (min cost for fast tests)
@@ -1681,111 +1596,305 @@ mod tests {
             (dir, services)
         });
 
+    /// With sessions of its own, in a directory kept as long as
+    /// [`SERVICES`]'.
     fn test_state() -> AppState {
+        static STATES: AtomicUsize = AtomicUsize::new(0);
+        let n = STATES.fetch_add(1, Ordering::Relaxed);
+        state_in(&SERVICES.0.path().join(format!("state-{n}")))
+    }
+
+    /// With its sessions' database under `data_root`.
+    fn state_in(data_root: &Path) -> AppState {
+        let sessions = uplink_storage::open_sessions(data_root).unwrap();
         AppState {
-            gate: Gate::new(Arc::new(ArcSwap::from_pointee(TEST_BCRYPT.to_string()))),
+            auth: Auth::new(sessions, TEST_BCRYPT.to_owned()).unwrap(),
             services: SERVICES.1.clone(),
             remote_images: RemoteImages::new(remote_image::public),
         }
     }
 
-    fn basic_auth_header(user: &str, pass: &str) -> String {
-        format!("Basic {}", BASE64.encode(format!("{}:{}", user, pass)))
+    /// A new session's `Cookie`.
+    async fn signed_in(state: &AppState) -> String {
+        let token = state
+            .auth
+            .login(TEST_PASS.to_owned(), String::new(), String::new())
+            .await
+            .unwrap()
+            .expect("the test password is the configured one");
+        format!("uplink-session={token}")
+    }
+
+    /// The response to a request of `method` and `uri`, with `headers`.
+    async fn ask(
+        state: &AppState,
+        method: Method,
+        uri: &str,
+        headers: &[(header::HeaderName, &str)],
+    ) -> Response {
+        let mut request = Request::builder().method(method).uri(uri);
+        for (name, value) in headers {
+            request = request.header(name, *value);
+        }
+        build_app(state.clone())
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    /// The response to a login, posted to `uri` from a page of `origin`.
+    async fn log_in(state: &AppState, uri: &str, origin: Option<&str>, password: &str) -> Response {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::HOST, "localhost")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .extension(Peer("192.0.2.1:4000".parse().unwrap()));
+        if let Some(origin) = origin {
+            request = request.header(header::ORIGIN, origin);
+        }
+        let form = format!("username=uplink&password={}", percent_encode(password));
+        build_app(state.clone())
+            .oneshot(request.body(Body::from(form)).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn text(response: Response) -> String {
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8(body.to_vec()).unwrap()
     }
 
     #[tokio::test]
-    async fn any_user_name_with_the_password_is_admitted() {
-        let app = build_app(test_state());
-        for (user, password, status) in [
-            ("alice", TEST_PASS, StatusCode::OK),
-            ("", TEST_PASS, StatusCode::OK),
-            ("alice", "wrong", StatusCode::UNAUTHORIZED),
+    async fn pages_redirect_to_the_login_page() {
+        let state = test_state();
+        for (uri, location) in [
+            ("/", "/login?next=%2F"),
+            ("/inbox?x=1", "/login?next=%2Finbox%3Fx%3D1"),
+            ("/search/a%20b", "/login?next=%2Fsearch%2Fa%2520b"),
         ] {
-            let request = Request::builder()
-                .uri("/")
-                .header(header::AUTHORIZATION, basic_auth_header(user, password))
-                .body(Body::empty())
-                .unwrap();
-            let response = app.clone().oneshot(request).await.unwrap();
-            assert_eq!(response.status(), status, "{user:?} {password:?}");
+            for headers in [vec![], vec![(header::COOKIE, "uplink-session=stale")]] {
+                let response = ask(&state, Method::GET, uri, &headers).await;
+                assert_eq!(response.status(), StatusCode::SEE_OTHER, "{uri}");
+                assert_eq!(response.headers()[header::LOCATION], location, "{uri}");
+            }
         }
     }
 
-    /// A password accepted once is remembered, until the configured one
-    /// changes: then it is checked against the new one.
     #[tokio::test]
-    async fn a_changed_password_voids_the_one_accepted() {
+    async fn everything_else_is_401() {
         let state = test_state();
-        let gate = &state.gate;
-        assert!(gate.admits(TEST_PASS).await);
-        assert!(gate.admits(TEST_PASS).await);
-        assert!(!gate.admits("wrong").await);
-        gate.password_bcrypt
-            .store(Arc::new(bcrypt::hash("new", 4).unwrap()));
-        assert!(!gate.admits(TEST_PASS).await);
-        assert!(gate.admits("new").await);
+        let upgrade = [
+            (header::UPGRADE, "websocket"),
+            (header::CONNECTION, "upgrade"),
+            (header::SEC_WEBSOCKET_VERSION, "13"),
+            (header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ=="),
+            (header::SEC_WEBSOCKET_PROTOCOL, "uplink.v1"),
+        ];
+        let mut requests = vec![
+            (Method::GET, "/api/session"),
+            (Method::GET, "/api/entries/1/raw"),
+            (Method::POST, "/api/blobs"),
+            (Method::GET, "/assets/index-x.js"),
+            (Method::GET, "/ws"),
+            // Only pages are gone to.
+            (Method::POST, "/"),
+            // And only a `GET` of a public file needs no session.
+            (Method::POST, "/logo.svg"),
+        ];
+        // A file is no page, once there is one: when the web UI is built.
+        if StaticFiles::get("index.html").is_some() {
+            requests.push((Method::GET, "/index.html"));
+        }
+        for (method, uri) in requests {
+            let response = ask(&state, method.clone(), uri, &upgrade).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {uri}"
+            );
+            assert!(
+                !response.headers().contains_key(header::WWW_AUTHENTICATE),
+                "{method} {uri}"
+            );
+        }
     }
 
     #[tokio::test]
-    async fn unauthenticated_request_returns_401() {
-        let app = build_app(test_state());
-        let response = app
-            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+    async fn the_login_page_and_icons_need_no_session() {
+        let state = test_state();
+        for path in auth::PUBLIC_PATHS {
+            let response = ask(&state, Method::GET, path, &[]).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+        }
+        let response = ask(&state, Method::GET, "/login", &[]).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_SECURITY_POLICY],
+            "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; \
+             form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+        );
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let page = text(response).await;
+        assert!(page.contains(r#"<form method="post">"#), "{page}");
+        assert!(!page.contains("<script"), "{page}");
+        assert!(!page.contains(r#"role="alert""#), "{page}");
+    }
+
+    #[tokio::test]
+    async fn logging_in_sets_the_cookie() {
+        let state = test_state();
+        for (origin, secure) in [("http://localhost", ""), ("https://localhost", "; Secure")] {
+            let response = log_in(
+                &state,
+                "/login?next=%2Ftodos%3Fx%3D1",
+                Some(origin),
+                TEST_PASS,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert_eq!(response.headers()[header::LOCATION], "/todos?x=1");
+            let set = response.headers()[header::SET_COOKIE].to_str().unwrap();
+            let (cookie, attributes) = set.split_once(';').unwrap();
+            let token = cookie.strip_prefix("uplink-session=").unwrap();
+            assert_eq!(token.len(), 43, "{set}");
+            assert_eq!(
+                attributes,
+                format!(" Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000{secure}")
+            );
+
+            let signed_in = [(header::COOKIE, cookie)];
+            let page = ask(&state, Method::GET, "/", &signed_in).await;
+            assert_eq!(page.status(), StatusCode::OK);
+            assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");
+            let status = ask(&state, Method::GET, "/api/session", &signed_in).await;
+            assert_eq!(status.status(), StatusCode::NO_CONTENT);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wrong_password_shows_the_page_again() {
+        let response = log_in(&test_state(), "/login", Some("http://localhost"), "wrong").await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+        assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
+        let page = text(response).await;
+        assert!(
+            page.contains(r#"<p role="alert">Incorrect password.</p>"#),
+            "{page}"
+        );
+    }
+
+    #[tokio::test]
+    async fn login_needs_a_matching_origin() {
+        let state = test_state();
+        for origin in [
+            None,
+            Some("null"),
+            Some("https://evil.example"),
+            Some("http://localhost:8443"),
+        ] {
+            let response = log_in(&state, "/login", origin, TEST_PASS).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origin:?}");
+            assert!(!response.headers().contains_key(header::SET_COOKIE));
+        }
+    }
+
+    #[tokio::test]
+    async fn next_stays_on_uplink() {
+        let state = test_state();
+        for next in [
+            "//evil.example",
+            "/\\evil.example",
+            "https://evil.example",
+            "/x\r\n",
+            "/\t/evil.example",
+            "/é",
+            "",
+        ] {
+            let uri = format!("/login?next={}", percent_encode(next));
+            let response = log_in(&state, &uri, Some("http://localhost"), TEST_PASS).await;
+            assert_eq!(response.status(), StatusCode::SEE_OTHER, "{next:?}");
+            assert_eq!(response.headers()[header::LOCATION], "/", "{next:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_login_page_sends_a_signed_in_browser_on() {
+        let state = test_state();
+        let cookie = signed_in(&state).await;
+        let response = ask(
+            &state,
+            Method::GET,
+            "/login?next=/todos",
+            &[(header::COOKIE, &cookie)],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/todos");
+    }
+
+    #[tokio::test]
+    async fn changing_the_password_ends_the_sessions() {
+        let state = test_state();
+        let cookie = signed_in(&state).await;
+        let signed_in = [(header::COOKIE, cookie.as_str())];
+        let status = |uri| {
+            let (state, signed_in) = (&state, &signed_in);
+            async move { ask(state, Method::GET, uri, signed_in).await.status() }
+        };
+        assert_eq!(status("/").await, StatusCode::OK);
+
+        const NEW_PASS: &str = "newpass";
+        state
+            .auth
+            .set_password(bcrypt::hash(NEW_PASS, 4).unwrap())
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(status("/api/session").await, StatusCode::UNAUTHORIZED);
+        assert_eq!(status("/").await, StatusCode::SEE_OTHER);
+
+        let origin = Some("http://localhost");
+        let old = log_in(&state, "/login", origin, TEST_PASS).await;
+        assert_eq!(old.status(), StatusCode::UNAUTHORIZED);
+        let new = log_in(&state, "/login", origin, NEW_PASS).await;
+        assert_eq!(new.status(), StatusCode::SEE_OTHER);
     }
 
-    /// The icons, but nothing else, without the credentials.
     #[tokio::test]
-    async fn the_icons_need_no_credentials() {
-        let app = build_app(test_state());
-        let status = |method: Method, uri: &str| {
-            let request = Request::builder()
-                .method(method)
-                .uri(uri)
-                .body(Body::empty())
-                .unwrap();
-            let app = app.clone();
-            async move { app.oneshot(request).await.unwrap().status() }
-        };
-        for path in PUBLIC_PATHS {
-            assert_ne!(
-                status(Method::GET, path).await,
-                StatusCode::UNAUTHORIZED,
-                "{path}"
-            );
-            assert_eq!(
-                status(Method::POST, path).await,
-                StatusCode::UNAUTHORIZED,
-                "{path}"
-            );
-        }
-        for path in [
-            "/",
-            "/index.html",
-            "/manifest.webmanifest",
-            "/logo-192.png/x",
-            "/api/blobs",
-        ] {
-            assert_eq!(
-                status(Method::GET, path).await,
-                StatusCode::UNAUTHORIZED,
-                "{path}"
+    async fn the_session_cookie_is_not_the_stored_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_in(dir.path());
+        let cookie = signed_in(&state).await;
+        let token = cookie.strip_prefix("uplink-session=").unwrap();
+        let path = uplink_storage::sessions_db_path(dir.path());
+        let stored: Vec<u8> = uplink_storage::rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT token_hash FROM session", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored, sha2::Sha256::digest(token).to_vec());
+        for file in [path.clone(), path.with_extension("sqlite-wal")] {
+            let bytes = std::fs::read(&file).unwrap_or_default();
+            assert!(
+                !bytes.windows(token.len()).any(|w| w == token.as_bytes()),
+                "{}",
+                file.display()
             );
         }
     }
 
     #[tokio::test]
     async fn other_sites_requests_are_refused() {
-        let app = build_app(test_state());
+        let state = test_state();
+        let cookie = signed_in(&state).await;
+        let app = build_app(state);
         let refused = |request: &str, headers: &str| {
             let (method, uri) = request.split_once(' ').unwrap();
             let mut request = Request::builder()
                 .method(method)
                 .uri(uri)
                 .header(header::HOST, "uplink.example")
-                .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS));
+                .header(header::COOKIE, &cookie);
             for header in headers.split_whitespace() {
                 let (name, value) = header.split_once('=').unwrap();
                 request = request.header(name, value);
@@ -1879,6 +1988,7 @@ mod tests {
         state
             .remote_images
             .set_direct_hosts(&["git.example".to_owned()]);
+        let cookie = signed_in(&state).await;
         let app = build_app(state);
         for uri in ["/", "/mail/inbox"] {
             let response = app
@@ -1886,7 +1996,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .uri(uri)
-                        .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
+                        .header(header::COOKIE, &cookie)
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -1904,7 +2014,9 @@ mod tests {
 
     #[tokio::test]
     async fn remote_images_are_fetched_only_at_the_host_named() {
-        let app = build_app(test_state());
+        let state = test_state();
+        let cookie = signed_in(&state).await;
+        let app = build_app(state);
         for uri in [
             "/api/remote-image/a.example?url=https://b.example/x.gif",
             "/api/remote-image/a.example?url=https://a.example.b.example/x.gif",
@@ -1916,7 +2028,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .uri(uri)
-                        .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
+                        .header(header::COOKIE, &cookie)
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -1935,68 +2047,50 @@ mod tests {
 
     #[tokio::test]
     async fn authenticated_root_returns_200() {
-        let app = build_app(test_state());
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/")
-                    .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(get_status("/").await, StatusCode::OK);
     }
 
     #[tokio::test]
     async fn raw_messages_need_auth_and_an_existing_entry() {
-        let get = |auth: bool| {
-            let mut request = Request::builder().uri("/api/entries/7/raw");
-            if auth {
-                request =
-                    request.header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS));
-            }
-            build_app(test_state()).oneshot(request.body(Body::empty()).unwrap())
-        };
-        assert_eq!(get(false).await.unwrap().status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(get(true).await.unwrap().status(), StatusCode::NOT_FOUND);
+        let uri = "/api/entries/7/raw";
+        assert_eq!(
+            ask(&test_state(), Method::GET, uri, &[]).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(get_status(uri).await, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
     async fn attachments_need_auth_and_an_existing_message() {
-        let get = |auth: bool| {
-            let mut request = Request::builder().uri("/api/messages/7/attachments/0");
-            if auth {
-                request =
-                    request.header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS));
-            }
-            build_app(test_state()).oneshot(request.body(Body::empty()).unwrap())
-        };
-        assert_eq!(get(false).await.unwrap().status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(get(true).await.unwrap().status(), StatusCode::NOT_FOUND);
-        let copy = build_app(test_state())
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/messages/7/attachments/0/blob")
-                    .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(copy.status(), StatusCode::NOT_FOUND);
+        let state = test_state();
+        let cookie = signed_in(&state).await;
+        let signed_in = [(header::COOKIE, cookie.as_str())];
+        let uri = "/api/messages/7/attachments/0";
+        assert_eq!(
+            ask(&state, Method::GET, uri, &[]).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            ask(&state, Method::GET, uri, &signed_in).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        let copy = "/api/messages/7/attachments/0/blob";
+        assert_eq!(
+            ask(&state, Method::POST, copy, &signed_in).await.status(),
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[tokio::test]
     async fn blobs_are_uploaded_within_the_limit() {
+        let state = test_state();
+        let cookie = signed_in(&state).await;
         let post = |body: Vec<u8>| {
-            build_app(test_state()).oneshot(
+            build_app(state.clone()).oneshot(
                 Request::builder()
                     .method("POST")
                     .uri("/api/blobs")
-                    .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
+                    .header(header::COOKIE, &cookie)
                     .body(Body::from(body))
                     .unwrap(),
             )
@@ -2041,17 +2135,15 @@ mod tests {
         };
         let asset_path = asset_path.to_owned();
 
-        let app = build_app(test_state());
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri(&asset_path)
-                    .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let state = test_state();
+        let cookie = signed_in(&state).await;
+        let response = ask(
+            &state,
+            Method::GET,
+            &asset_path,
+            &[(header::COOKIE, &cookie)],
+        )
+        .await;
 
         assert_eq!(response.status(), StatusCode::OK);
         let content_type = response
@@ -2069,17 +2161,12 @@ mod tests {
         assert!(!body.is_empty());
     }
 
+    /// The status of a signed-in `GET` of `path`.
     async fn get_status(path: &str) -> StatusCode {
-        build_app(test_state())
-            .oneshot(
-                Request::builder()
-                    .uri(path)
-                    .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+        let state = test_state();
+        let cookie = signed_in(&state).await;
+        ask(&state, Method::GET, path, &[(header::COOKIE, &cookie)])
             .await
-            .unwrap()
             .status()
     }
 
@@ -2095,59 +2182,5 @@ mod tests {
             StatusCode::NOT_FOUND
         );
         assert_eq!(get_status("/api/missing").await, StatusCode::NOT_FOUND);
-    }
-
-    #[tokio::test]
-    async fn password_hot_reload() {
-        // Verify that swapping the configured hash takes effect
-        // immediately on the next request.
-        let state = test_state();
-        let app = build_app(state.clone());
-
-        // Old password accepted.
-        let r = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/")
-                    .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::OK);
-
-        // Swap to a new password.
-        const NEW_PASS: &str = "newpass";
-        let new_bcrypt = bcrypt::hash(NEW_PASS, 4).unwrap();
-        state.gate.password_bcrypt.store(Arc::new(new_bcrypt));
-
-        // Old password rejected.
-        let r = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/")
-                    .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
-
-        // New password accepted.
-        let r = app
-            .oneshot(
-                Request::builder()
-                    .uri("/")
-                    .header(header::AUTHORIZATION, basic_auth_header("alice", NEW_PASS))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::OK);
     }
 }

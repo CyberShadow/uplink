@@ -174,7 +174,7 @@ Deferred (not blocking but a forward design constraint):
 MVP:
 - Single Rust binary listening on one TCP port (HTTP or HTTPS with BYO cert+key).
 - NixOS module (`nix/module.nix`), which the NixOS VM tests run uplink with.
-- HTTP basic auth.
+- Password login page with persistent, revocable cookie sessions.
 - All configuration in a single YAML file with inotify-driven reload and frontend push of applicable changes.
 - btrfs snapshots for backup (user-managed).
 

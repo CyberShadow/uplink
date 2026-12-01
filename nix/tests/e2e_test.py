@@ -66,6 +66,9 @@ machine.wait_until_succeeds(
 )
 everything = {"Quarterly report", "Lunch on Friday", "Deploy window"}
 
+with subtest("the login page signs in and returns to the page asked for"):
+    ui("auth")
+
 with subtest("the Inbox lists the mail newest first, and opening one reads it"):
     assert ui("read")["subjects"] == ["Deploy window", "Lunch on Friday", "Quarterly report"]
 

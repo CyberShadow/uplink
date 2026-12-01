@@ -16,6 +16,8 @@ const client = new Client({
 const connection = new Connection(url, {
   reset: () => client.reset(),
   outdated: () => location.reload(),
+  // To come back here once signed in.
+  signedOut: () => location.assign('/login?next=' + encodeURIComponent(location.pathname + location.search)),
   entry: (entry) => client.apply(entry),
   notice: (notice) => client.notice(notice),
   badges: (badges) => {

@@ -1,0 +1,47 @@
+@import './theme.css';
+
+body {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+}
+
+main {
+  width: min(100%, 24rem);
+}
+
+h1 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+h1 img {
+  width: 2rem;
+  height: 2rem;
+}
+
+form {
+  display: grid;
+  gap: 0.75rem;
+}
+
+input,
+button {
+  font: inherit;
+  padding: 0.5rem 0.75rem;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 0.25rem;
+}
+
+button {
+  color: var(--accent);
+  cursor: pointer;
+}
+
+[role='alert'] {
+  color: var(--error-fg);
+}

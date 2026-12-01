@@ -3,8 +3,7 @@
 
 mod common;
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-use common::{connect_tls, gen_cert, start_server, write_config, PASSWORD, USER};
+use common::{connect_tls, gen_cert, login, session_cookie, start_server, write_config};
 use futures_util::{SinkExt, StreamExt};
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 use tokio_tungstenite::{
@@ -94,11 +93,8 @@ async fn ws_connect(addr: SocketAddr, subprotocol: Option<&str>, auth: bool) -> 
         headers.insert("sec-websocket-protocol", p.parse().unwrap());
     }
     if auth {
-        let credentials = BASE64.encode(format!("{USER}:{PASSWORD}"));
-        headers.insert(
-            "authorization",
-            format!("Basic {credentials}").parse().unwrap(),
-        );
+        let cookie = session_cookie(&login(addr, true).await);
+        headers.insert("cookie", cookie.parse().unwrap());
     }
     let (_, tls) = connect_tls(addr).await;
     let (ws, _) = tokio_tungstenite::client_async(request, tls)
@@ -361,4 +357,25 @@ async fn upgrade_requires_auth() {
         .err()
         .unwrap();
     assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn changing_the_password_closes_its_websockets() {
+    let server = server().await;
+    let mut ws = connect(server.addr).await;
+    hello(&mut ws, None).await;
+    let config_path = server.dir.path().join("uplink.yaml");
+    let config = std::fs::read_to_string(&config_path).unwrap();
+    let (before, rest) = config.split_once("password_bcrypt: \"").unwrap();
+    let (_, after) = rest.split_once('"').unwrap();
+    let hash = bcrypt::hash("another", 4).unwrap();
+    std::fs::write(
+        &config_path,
+        format!("{before}password_bcrypt: \"{hash}\"{after}"),
+    )
+    .unwrap();
+    match next_frame(&mut ws).await {
+        Message::Close(Some(frame)) => assert_eq!(frame.code, CloseCode::Library(4003)),
+        other => panic!("expected close, got {other:?}"),
+    }
 }

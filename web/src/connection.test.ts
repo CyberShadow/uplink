@@ -79,9 +79,10 @@ let peers: Peer[]
 let nextPeer: (peer: Peer) => void
 let connected: Promise<Peer>
 let connection: Connection | undefined
-/** Whether the server answers over HTTP, as the client checks before
- * connecting again: of each check, its URL and method. */
-let answers: boolean
+/** What the server answers over HTTP, as the client asks before
+ * connecting again: a status, or none, not reached. Of each check, its
+ * URL and method. */
+let answers: number | 'unreachable'
 let checks: [string, string | undefined][]
 
 function expectConnection() {
@@ -90,12 +91,12 @@ function expectConnection() {
 
 beforeEach(() => {
   peers = []
-  answers = true
+  answers = 204
   checks = []
   vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
     checks.push([url.href, init.method])
-    if (!answers) throw new TypeError('NetworkError when attempting to fetch resource.')
-    return new Response(null, { status: 200 })
+    if (answers === 'unreachable') throw new TypeError('NetworkError when attempting to fetch resource.')
+    return new Response(null, { status: answers })
   })
   expectConnection()
   server = new Server(URL, { selectProtocol: (protocols) => protocols[0] })
@@ -115,7 +116,7 @@ afterEach(() => {
 })
 
 function connect() {
-  const handlers = { reset: vi.fn(), outdated: vi.fn(), entry: vi.fn(), notice: vi.fn(), badges: vi.fn() }
+  const handlers = { reset: vi.fn(), outdated: vi.fn(), signedOut: vi.fn(), entry: vi.fn(), notice: vi.fn(), badges: vi.fn() }
   connection = new Connection(URL, handlers)
   return { connection, handlers }
 }
@@ -201,19 +202,54 @@ describe('Connection', () => {
 
     // Down: no WebSocket is tried, which Firefox would hold the next back
     // for; the server is asked again, with the backoff.
-    answers = false
+    answers = 'unreachable'
     peer.socket.close()
     await vi.advanceTimersByTimeAsync(BACKOFF_MS[0] + BACKOFF_MS[1] + 10)
     expect(checks).toEqual([
-      ['http://uplink.test/', 'HEAD'],
-      ['http://uplink.test/', 'HEAD'],
+      ['http://uplink.test/api/session', 'GET'],
+      ['http://uplink.test/api/session', 'GET'],
     ])
     expect(peers).toHaveLength(1)
 
-    answers = true
+    answers = 204
     await vi.advanceTimersByTimeAsync(BACKOFF_MS[2] + 10)
     expect(checks).toHaveLength(3)
     expect(peers).toHaveLength(2)
+  })
+
+  it('keeps trying while a proxy answers for the server', async () => {
+    vi.useFakeTimers()
+    connect()
+    const accepting = accept({ cursor: 0, resumed: false })
+    await vi.advanceTimersByTimeAsync(10)
+    const { peer } = await accepting
+
+    answers = 502
+    peer.socket.close()
+    await vi.advanceTimersByTimeAsync(BACKOFF_MS[0] + BACKOFF_MS[1] + 10)
+    expect(checks).toHaveLength(2)
+    expect(peers).toHaveLength(1)
+
+    answers = 204
+    await vi.advanceTimersByTimeAsync(BACKOFF_MS[2] + 10)
+    expect(peers).toHaveLength(2)
+  })
+
+  it('says it is signed out, and connects no more, when the server answers so', async () => {
+    vi.useFakeTimers()
+    const { handlers } = connect()
+    const accepting = accept({ cursor: 0, resumed: false })
+    await vi.advanceTimersByTimeAsync(10)
+    const { peer } = await accepting
+
+    answers = 401
+    peer.socket.close({ code: 4003, reason: 'signed out', wasClean: true })
+    await vi.advanceTimersByTimeAsync(BACKOFF_MS[0] + 10)
+    expect(handlers.signedOut).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(BACKOFF_MS.reduce((a, b) => a + b))
+    expect(checks).toHaveLength(1)
+    expect(handlers.signedOut).toHaveBeenCalledOnce()
+    expect(peers).toHaveLength(1)
   })
 
   it('sends a Matrix message in flight again on a new connection, of its key', async () => {

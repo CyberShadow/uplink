@@ -76,7 +76,9 @@ async fn badges_are_sent_at_once_and_as_they_change() {
     let app = Router::new().route(
         "/ws",
         get(move |ws: WebSocketUpgrade| async move {
-            ws.on_upgrade(move |socket| async move { run_session(socket, &serving, &Idle).await })
+            ws.on_upgrade(move |socket| async move {
+                run_session(socket, &serving, &Idle, std::future::pending()).await
+            })
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- The login page (SPEC §13.1): uplink-server embeds this file as it is,
+     filling in the error. No script runs on it. -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="darkreader-lock" />
+    <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="stylesheet" href="/login.css" />
+    <title>Log in · uplink</title>
+  </head>
+  <body>
+    <main>
+      <h1><img src="/logo.svg" alt="" /> uplink</h1>
+      <!--error-->
+      <form method="post">
+        <input type="hidden" name="username" value="uplink" autocomplete="username" />
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required autofocus />
+        <button type="submit">Log in</button>
+      </form>
+    </main>
+  </body>
+</html>

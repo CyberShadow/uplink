@@ -24,6 +24,15 @@ def subjects(page):
     return [row.locator("[class*=subject]").inner_text() for row in rows(page).all()]
 
 
+def sign_in(page):
+    """Signs the page's browser in on the login page."""
+    page.goto(URL + "/inbox")
+    expect(page).to_have_url(URL + "/login?next=%2Finbox")
+    page.get_by_label("Password").fill(os.environ["UPLINK_PASSWORD"])
+    page.get_by_role("button", name="Log in").click()
+    expect(page).to_have_url(URL + "/inbox")
+
+
 def inbox(page):
     page.goto(URL + "/inbox")
     expect(rows(page)).not_to_have_count(0, timeout=30000)
@@ -145,23 +154,25 @@ def phone(page, theme):
 with sync_playwright() as p:
     browser = p.chromium.launch()
 
-    def context(theme, **viewport):
-        return browser.new_context(
-            http_credentials={"username": os.environ["UPLINK_USER"], "password": os.environ["UPLINK_PASSWORD"]},
+    def signed_in(theme, **viewport):
+        """A page of a browser of its own, signed in."""
+        page = browser.new_context(
             ignore_https_errors=True,
             color_scheme=theme,
             **viewport,
-        )
+        ).new_page()
+        sign_in(page)
+        return page
 
     # Desktop shots are of a small window, so that what they show is large
     # on the page, at twice its resolution, so that it is sharp. The
     # calendar's week needs a wider one, for its seven days; it is taken at
     # the same size.
     desktop = {"viewport": {"width": 1024, "height": 640}, "device_scale_factor": 2}
-    act(context("light", **desktop).new_page())
+    act(signed_in("light", **desktop))
     for theme in THEMES:
-        views(context(theme, **desktop).new_page(), theme)
-        calendar(context(theme, viewport={"width": 1280, "height": 800}, device_scale_factor=1.6).new_page(), theme)
-        phone(context(theme, viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True,
-                      has_touch=True).new_page(), theme)
+        views(signed_in(theme, **desktop), theme)
+        calendar(signed_in(theme, viewport={"width": 1280, "height": 800}, device_scale_factor=1.6), theme)
+        phone(signed_in(theme, viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True,
+                        has_touch=True), theme)
     browser.close()

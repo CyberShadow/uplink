@@ -1,15 +1,12 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 import preact from '@preact/preset-vite'
 
-// The dev server's page is not behind uplink's basic auth, so the proxy
-// adds the credentials: UPLINK_DEV_AUTH=user:password. It proxies to
-// `uplink serve` as `uplink init` configures it, without TLS, or at
-// UPLINK_DEV_SERVER (host:port).
-const devAuth = process.env.UPLINK_DEV_AUTH
+// The dev server proxies to `uplink serve` as `uplink init` configures it,
+// without TLS, or at UPLINK_DEV_SERVER (host:port). Its page signs in on
+// uplink's login page, through the proxy, whose cookie the browser then
+// sends back through it.
 const devServer = process.env.UPLINK_DEV_SERVER ?? '127.0.0.1:8443'
-const proxyHeaders = devAuth
-  ? { Authorization: `Basic ${Buffer.from(devAuth).toString('base64')}` }
-  : undefined
 
 export default defineConfig({
   plugins: [preact()],
@@ -19,20 +16,31 @@ export default defineConfig({
       '/api': {
         target: `http://${devServer}`,
         changeOrigin: true,
-        headers: proxyHeaders,
       },
-      // Its host kept: uplink takes a WebSocket only from a page at the
-      // host it is asked at.
+      // The host of these kept: uplink takes a login, and a WebSocket, only
+      // from a page at the host it is asked at. `/login` is `/login.css`'s
+      // prefix too.
+      '/login': { target: `http://${devServer}` },
       '/ws': {
         target: `ws://${devServer}`,
         ws: true,
-        headers: proxyHeaders,
       },
     },
   },
   build: {
     outDir: '../crates/uplink-server/static',
     emptyOutDir: true,
+    rollupOptions: {
+      // The login page's stylesheet, under a name of its own: the page is
+      // the server's, not built here.
+      input: {
+        index: fileURLToPath(new URL('./index.html', import.meta.url)),
+        login: fileURLToPath(new URL('./src/login.css', import.meta.url)),
+      },
+      output: {
+        assetFileNames: ({ names }) => (names.includes('login.css') ? 'login.css' : 'assets/[name]-[hash][extname]'),
+      },
+    },
   },
   test: {
     environment: 'jsdom',

@@ -110,9 +110,9 @@ Don't litigate these in code review.
    ping/pong at 25–30 s. The stream is the log itself (§6): reconnection
    replays the entries after the last one the client saw. A dropped
    client reconnects with backoff, once the server answers over HTTP
-   (`HEAD /`): a WebSocket that fails to connect makes Firefox hold the
-   next back, unseen, for up to a minute (RFC 6455 §7.2.3), so none is
-   tried while the server is down. The first connection, of a page just
+   (`GET /api/session`): a WebSocket that fails to connect makes Firefox
+   hold the next back, unseen, for up to a minute (RFC 6455 §7.2.3), so
+   none is tried while the server is down. The first connection, of a page just
    loaded, goes ahead at once.
 6. **No client-side persistence.** No client cache of mail metadata, no
    client cache of Matrix events. The SPA loads from the server on connect,
@@ -155,7 +155,7 @@ uplink/
 │   ├── uplink-matrix/               # matrix-rust-sdk wrapper
 │   ├── uplink-calendar/             # M365 Graph calendar; answering meetings
 │   ├── uplink-todos/                # local to-dos and their ops
-│   ├── uplink-server/               # axum, TLS, basic auth, routes
+│   ├── uplink-server/               # axum, TLS, sessions, routes
 │   └── uplink-cli/                  # `uplink matrix pair`, `uplink migrate`
 ├── web/                             # Preact SPA (Vite)
 │   ├── package.json
@@ -193,8 +193,8 @@ uplink/
   buffering, and replay.
 - **`uplink-server`** is the binary's entry point. It composes the others.
   It owns TLS config hot-reload (swap `Arc<rustls::ServerConfig>` on file
-  change), basic-auth middleware, route registration, and the HTTP→WS upgrade
-  path. It does *no* business logic.
+  change), the login page and sessions (§13.1), route registration, and the
+  HTTP→WS upgrade path. It does *no* business logic.
 
 ### 2.2 Why not one big crate
 
@@ -213,7 +213,7 @@ sits at the top. No cycles.
 Single YAML file. Path: `--config <path>` flag, default `./uplink.yaml`.
 Hot-reloaded via `notify` crate (inotify on Linux). On change, the config
 crate diffs the new vs old by section and pushes `ConfigChanged{section}`
-events into the broadcast hub. Consumers (TLS, accounts, basic-auth) decide
+events into the broadcast hub. Consumers (TLS, accounts, sign-in) decide
 whether to take effect immediately, lazily, or require restart.
 
 ### 3.2 Annotated example
@@ -379,7 +379,7 @@ before these were derived) is reported rather than ignored.
 | Section change | Action |
 |---|---|
 | `server.tls.cert` / `key` | Reload PEMs, swap `Arc<rustls::ServerConfig>`. No connection drops. Adding or removing `tls` needs a restart. |
-| `server.password_bcrypt` | Update in-memory hash. New requests authenticate against new hash. |
+| `server.password_bcrypt` | Update in-memory hash. Every session ends, its WebSockets closed (§13.1); logins are checked against the new hash. |
 | `accounts[].oauth.*` | Re-issue refresh token if file changed; restart that account's sync task. |
 | `accounts[]` add/remove | Spawn / shut down sync task. Push `AccountListChanged` to clients. |
 
@@ -409,7 +409,8 @@ $DATA/                                # data_dir
 ├── db/
 │   ├── uplink.sqlite                 # main DB
 │   ├── uplink.sqlite-wal
-│   └── uplink.sqlite-shm
+│   ├── uplink.sqlite-shm
+│   └── sessions.sqlite               # browser sessions (§13.1), with its -wal and -shm
 ├── mail/
 │   └── <sha256>/<sha256>.eml         # content-addressed; 2-char shard dir
 ├── matrix/
@@ -473,6 +474,14 @@ level. With `~1 M` messages that's ~4 K files per dir, fine for ext4/btrfs.
   with why.
 - One write connection, owned by the op dispatcher and used from the tokio
   blocking pool; read connections added as queries need them.
+- Browser sessions (§13.1) are in a database of their own,
+  `db/sessions.sqlite`, with its own migrations
+  (`crates/uplink-storage/sessions_migrations/`) and one connection, the
+  server's. They are the HTTP layer's state, not the mailbox's: no log
+  entry is to broadcast, replay or undo them, so their writes are not the
+  dispatcher's; and the main database, and its snapshots, hold none of
+  their tokens. WAL and `synchronous = NORMAL` too; not watched, as it
+  holds a handful of rows, reached by key.
 - All writes serialized through the op dispatcher; read connections run in
   the tokio blocking pool. Each domain reads on its own; the items'
   queries (lists, windows, home, badges, §8.7) on a pool of four
@@ -986,10 +995,11 @@ the `.eml`.
 ### 5.1 Transport
 
 - One WebSocket per browser tab. Path: `/ws`. Subprotocol: `uplink.v1`.
-- Authenticated by the same basic-auth as `/`. The browser sends the
-  `Authorization` header on the WebSocket upgrade because the page itself
-  was loaded under basic auth. (Sessions/cookies would be more robust over
-  the long run; deferred — see §15.)
+- Authenticated by the session cookie (§13.1), which the browser sends
+  with the upgrade. Once its session is over, the server closes the
+  connection with code 4003, before any more of its requests are done; the
+  client, which then finds `GET /api/session` refused, goes to the login
+  page.
 - Messages are JSON text frames (UTF-8). No binary frames in MVP. Binary
   payloads (attachments, images) go through HTTP under `/api/...`.
 - App-level heartbeat: client sends `{"type":"ping","seq":N}` every 30 s;
@@ -2707,7 +2717,7 @@ by uplink's server. Exact hosts, rather than their sites: the user's
 mail has tracking pixels on other hosts of the same site as the images
 it shows (`click.` or `email.` beside `images.`) as often as on other
 sites. The endpoint
-(behind basic auth) fetches only from public addresses (not loopback,
+(behind the session) fetches only from public addresses (not loopback,
 private, link-local, shared, benchmarking, multicast or reserved ones,
 nor IPv6 ones carrying such an IPv4 one: mapped, compatible, NAT64's or
 6to4's; checked as names
@@ -2749,7 +2759,7 @@ again.
 
 Attachments: `LoadMessage` lists the message's parts other than its body
 (name, MIME type, decoded size; `inline` if the HTML body shows it), and
-`GET /api/messages/{message}/attachments/{index}` (behind basic auth,
+`GET /api/messages/{message}/attachments/{index}` (behind the session,
 like everything) serves one as a download: `Content-Disposition:
 attachment`, `nosniff`, and `Content-Security-Policy: sandbox`, so that
 an HTML attachment opened anyway cannot act as uplink's page. Attaching
@@ -4099,19 +4109,27 @@ beyond preact-iso. No CSS framework — hand-written CSS modules.
 
 ### 12.2 Vite config
 
-`web/vite.config.ts`: the dev server (port 5173) proxies `/api` and `/ws`
-to the server on `127.0.0.1:8443`, as `uplink init` configures it (plain
-HTTP). Its page is not under uplink's basic
-auth, so the proxy adds the credentials from `UPLINK_DEV_AUTH=user:password`.
+`web/vite.config.ts`: the dev server (port 5173) proxies `/api`, `/ws`,
+`/login` and `/login.css` to the server on `127.0.0.1:8443`, as `uplink
+init` configures it (plain HTTP). Its page signs in on uplink's login page
+through the proxy: cookies are not of a port, so the one set is sent with
+what is proxied. `/login` and `/ws` keep the `Host` (`localhost:5173`),
+which the server holds their `Origin` to. The stylesheet is the built
+one, embedded in the server.
 `vite build` writes to `crates/uplink-server/static/`, which the binary
-embeds; in production the SPA's WebSocket connects to the same origin.
+embeds, with the login page's stylesheet, `src/login.css`, as `login.css`
+(the page itself, `web/login.html`, the server embeds as it is); in
+production the SPA's WebSocket connects to the same origin.
 Vitest runs from the same config (jsdom).
 
 ### 12.3 Connection manager
 
 `web/src/connection.ts` — single class wrapping the WebSocket with:
 
-- Exponential reconnect (250 ms, 500, 1 s, 2 s, 4 s, 8 s, capped at 30 s).
+- Exponential reconnect (250 ms, 500, 1 s, 2 s, 4 s, 8 s, capped at 30 s),
+  each once `GET /api/session` is answered 204. A 401 says the tab is
+  signed out: it goes to `/login?next=` its own path, and connects no more.
+  Anything else (a proxy's 502), or no answer, is the server down.
 - `visibilitychange` listener that triggers immediate heartbeat on
   visible-after-hidden.
 - Outbound message queue, drained on connect.
@@ -5144,34 +5162,81 @@ the server does not notify (the Android app, ROADMAP, would).
 
 ### 13.1 Browser auth
 
-HTTP Basic Auth on every route (`/`, `/api/*`, `/ws`), but the app's
-icons (`logo.svg`, `logo-*.png`, `apple-touch-icon.png`): the browser
-fetches a notification's icon (§12.16) apart from the page, without the
-credentials. They are the repository's, and tell nothing. Only a password
-is configured, its bcrypt hash in `server.password_bcrypt`: any user name
-is accepted. The middleware uses `bcrypt` for verification and the
-`subtle` crate for constant-time compare.
-bcrypt takes about 200 ms by design, and the browser sends the password
-with every request: it is checked by bcrypt once (on a blocking thread),
-then by its SHA-256 digest, remembered with the configured hash it was
-checked against, so that changing the password voids it.
+One user, one password: only its bcrypt hash is configured, in
+`server.password_bcrypt`. The browser signs in on a login page, to a
+session, which a cookie names.
 
-The browser sends the credentials with other sites' requests to uplink
-too (Chromium unasked, Firefox once challenged), WebSocket handshakes
-included, so those are refused (403) before auth: whatever `Sec-Fetch-Site`
-says is not `same-origin` or `none` (the user's own), unless a top-level
-`GET` navigation (a link to the app or a download); and a WebSocket whose
-`Origin` is not at the `Host` asked for, as Chromium sends no
-`Sec-Fetch-*` with one (a proxy in front must keep `Host`). Without
-those headers, a request is no browser's, or one too old to send them.
+**Who gets what.** Without a session, only these answer: `GET` and `POST`
+`/login`, and `GET` of its stylesheet (`/login.css`), the manifest and the
+app's icons (`logo.svg`, `logo-*.png`, `apple-touch-icon.png`), which the
+browser also fetches apart from the page (a notification's icon, §12.16).
+Those are the repository's, and tell nothing. Of anything else, a `GET` of
+one of the SPA's pages (any path but `/ws`, those under `/api/` and
+`/assets/`, and the app's files) is answered `303` to `/login?next=` that
+path and query; the rest, `/api/*`, `/ws` and the files, `401`, without
+`WWW-Authenticate`. The app's page is `Cache-Control: no-store`, so that
+going back to it asks again.
+
+**The login page** (`web/login.html`) has a form and no script, posted to
+the page's own URL, and a hidden `username` field for password managers.
+Its CSP is `default-src 'none'; style-src 'self'; img-src 'self';
+manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri
+'none'`, and it is `no-store`. `GET /login` sends a signed-in browser on to
+`next`.
+
+`POST /login`:
+
+1. Its `Origin` must be at the `Host` asked for, else `403`: only
+   uplink's own page logs in.
+2. `next` is kept only if it is a path of uplink's own: starting with `/`
+   but not `//`, of printable ASCII without `\`. Else `/`.
+3. The password is checked by bcrypt, which takes about 200 ms by design,
+   one login at a time (on a blocking thread, which keeps the lock though
+   the request is dropped). That is the bound on guessing: some 5 a
+   second, and a core at most.
+4. A wrong one is logged, a warning, `login: wrong password from
+   <address>` (the peer's), for `fail2ban`, and answered `401` with the
+   page saying so.
+5. A right one starts a session, and is answered `303` to `next` with its
+   cookie.
+
+**The cookie** is `uplink-session`: 32 random bytes, in base64url;
+`Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000` (400 days, as long as
+browsers keep one), and `Secure` if the login's `Origin` is of `https`
+(uplink's TLS, or a proxy's). `Lax` has a link to uplink from elsewhere
+arrive signed in, and keeps the cookie off other sites' requests but
+top-level navigations. It is not renewed: whether it still signs in is the
+server's to say. Cookies are not of a port, so instances at one host name
+share it, and a login to one signs the browser out of the other.
+
+**Sessions** are in `db/sessions.sqlite` (§4.2), so they outlast restarts:
+of each, the SHA-256 of the cookie's token (not the token), the SHA-256 of
+the `password_bcrypt` it logged in against, when it started and was last
+used, and the browser's `User-Agent` and address then. A session is live
+if its token's hash is stored, its password is the configured one, and it
+was used within 30 days. Use is recorded at most hourly; an open WebSocket
+is use. Starting a session deletes those idle too long.
+
+**Changing the password** ends every session, whether the server is running
+(§3.3), which closes their WebSockets at once (code 4003, §5.1), or not.
+bcrypt salts every hash, so hashing the same password anew does too.
+
+A page elsewhere can have the browser send requests to uplink, the cookie
+with some of them (a sibling site's, as `SameSite` is of the site), so
+those of other sites are refused (403) before the session is asked after:
+whatever `Sec-Fetch-Site` says is not `same-origin` or `none` (the user's
+own), unless a top-level `GET` navigation (a link to the app or a
+download); and a WebSocket whose `Origin` is not at the `Host` asked for,
+as Chromium sends no `Sec-Fetch-*` with one (a proxy in front must keep
+`Host`). Without those headers, a request is no browser's, or one too old
+to send them.
 The app's page has a CSP: only its own scripts, styles and images (and
 `data:` images and inline styles, for mail, whose frame inherits it),
 no `<object>`, `<base>` or form submissions, and no framing by other pages
 (`frame-ancestors 'none'`).
 
-This is intentionally minimal. The MVP doesn't need session cookies,
-account selection, password reset, or rate limiting — the user is the
-operator and `fail2ban` on the system handles brute-force concerns.
+No accounts, password reset or rate limits beyond the one login at a time:
+the user is the operator, and `fail2ban` on the system handles brute force.
 
 ### 13.2 OAuth flow (Gmail)
 
@@ -5597,13 +5662,11 @@ every refresh that returns a new one. **Decision**: write
 to `tokens.<id>.<random>.tmp` and `rename(2)` over the canonical file.
 Acknowledged design; nothing to spike.
 
-### 15.5 SPA-frame auth: basic auth on the WS upgrade
+### 15.5 SPA-frame auth: the WS upgrade
 
-Per stack research §8 risk 10, basic auth on the WS upgrade works but is
-brittle across browser reloads. Some browsers prompt the user again,
-some cache. **Decision for MVP**: accept the rough edge. Document
-"reload requires re-typing credentials in some browsers". V1.x can add
-session cookies.
+**Resolved: session cookies (§13.1)**, which the browser sends with the
+upgrade, in place of HTTP authentication, which browsers sent with it
+unreliably across reloads.
 
 ### 15.6 Matrix sliding-sync vs v2 sync
 
@@ -6039,7 +6102,7 @@ would add a third subscription — out of scope for MVP.
 |---------------------------|------------------------------------------------------------|
 | `axum` 0.7                | HTTP + WS server                                           |
 | `tokio` (full)            | Runtime                                                    |
-| `tower`/`tower-http`      | Middleware (basic auth, tracing, static files)             |
+| `tower`/`tower-http`      | Middleware (sessions, tracing, static files)               |
 | `rustls` + `tokio-rustls` | TLS, with `Arc<ServerConfig>` hot-swap                     |
 | `rusqlite`                | SQLite                                                     |
 | `refinery`                | Migrations                                                 |
@@ -6053,8 +6116,8 @@ would add a third subscription — out of scope for MVP.
 | `matrix-sdk`              | Matrix client with E2EE                                    |
 | `notify`                  | inotify config reload                                      |
 | `chacha20poly1305`        | OAuth token sealing                                        |
-| `bcrypt`                  | Basic-auth password verification                           |
-| `subtle`                  | Constant-time comparison                                   |
+| `bcrypt`                  | Login password verification                                |
+| `rand`                    | Session tokens and sealing nonces                          |
 | `ulid`                    | ULID for draft ids                                         |
 | `tracing`+`tracing-subscriber` | Structured logging                                    |
 | `anyhow`/`thiserror`      | Errors                                                     |

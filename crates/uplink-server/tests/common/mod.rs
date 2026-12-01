@@ -5,7 +5,10 @@ use std::{net::SocketAddr, path::Path, sync::Arc};
 
 use rustls::pki_types::ServerName;
 use sha2::{Digest, Sha256};
-use tokio::net::TcpStream;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::TcpStream,
+};
 use tokio_rustls::TlsConnector;
 use uplink_config::Config;
 use uplink_server::{open, serve_with_listener, Services};
@@ -126,11 +129,63 @@ pub async fn connect_tls(
     (recorder.take_der(), tls)
 }
 
+// ── HTTP helpers ──────────────────────────────────────────────────────────────
+
+/// The response, whole, to `request`, which is to ask for the connection's
+/// closing: over TLS if `tls`, else in the clear.
+pub async fn http(addr: SocketAddr, tls: bool, request: &str) -> String {
+    async fn exchange(mut stream: impl AsyncRead + AsyncWrite + Unpin, request: &str) -> String {
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        response
+    }
+    if tls {
+        exchange(connect_tls(addr).await.1, request).await
+    } else {
+        exchange(TcpStream::connect(addr).await.unwrap(), request).await
+    }
+}
+
+/// Logs in with [`PASSWORD`] on the login page: the response.
+pub async fn login(addr: SocketAddr, tls: bool) -> String {
+    let scheme = if tls { "https" } else { "http" };
+    let form = format!("password={PASSWORD}");
+    http(
+        addr,
+        tls,
+        &format!(
+            "POST /login HTTP/1.1\r\nHost: localhost\r\nOrigin: {scheme}://localhost\r\n\
+             Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{form}",
+            form.len()
+        ),
+    )
+    .await
+}
+
+/// The `Set-Cookie` of a [`login`]'s response.
+pub fn set_cookie(response: &str) -> &str {
+    assert!(
+        response.starts_with("HTTP/1.1 303 See Other\r\n"),
+        "{response}"
+    );
+    response
+        .lines()
+        .find_map(|line| line.strip_prefix("set-cookie: "))
+        .expect("a login sets the cookie")
+}
+
+/// The `Cookie` that signs in as the session of a [`login`]'s response.
+pub fn session_cookie(response: &str) -> String {
+    let cookie = set_cookie(response).split(';').next().unwrap();
+    assert!(cookie.starts_with("uplink-session="), "{cookie}");
+    cookie.to_owned()
+}
+
 // ── server setup helpers ──────────────────────────────────────────────────────
 
-/// Basic-auth credentials accepted by servers configured by [`write_config`]
-/// (any user name is).
-pub const USER: &str = "alice";
+/// The password of servers configured by [`write_config`].
 pub const PASSWORD: &str = "testpass";
 
 /// Writes a config using the given cert and key, with the data root in a

@@ -21,11 +21,11 @@ bcrypt = "0.17"
 hyper = { version = "1", features = ["full"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto"] }
 mime_guess = "2"
+rand = "0.10.3"
 rust-embed = { version = "8", features = ["debug-embed"] }
 rustls = "0.23"
 rustls-pemfile = "2"
 sha2 = "0.10"
-subtle = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = "0.26"
 tower = "0.5"

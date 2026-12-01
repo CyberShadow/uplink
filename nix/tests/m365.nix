@@ -77,7 +77,6 @@ pkgs.testers.nixosTest {
     environment.variables = {
       UPLINK_URL = "https://localhost:8443";
       UPLINK_CA = "${certs}/cert.pem";
-      UPLINK_USER = "alice";
       UPLINK_PASSWORD = "testpass";
       UPLINK_PROTOCOL = import ./protocol-version.nix { inherit (pkgs) lib; };
     };

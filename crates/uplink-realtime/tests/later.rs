@@ -78,7 +78,9 @@ async fn a_request_answered_later_holds_up_none_after_it() {
     let app = Router::new().route(
         "/ws",
         get(move |ws: WebSocketUpgrade| async move {
-            ws.on_upgrade(move |socket| async move { run_session(socket, &hub, &*backend).await })
+            ws.on_upgrade(move |socket| async move {
+                run_session(socket, &hub, &*backend, std::future::pending()).await
+            })
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

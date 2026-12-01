@@ -3,29 +3,18 @@
 
 mod common;
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-use common::{start_server, PASSWORD, USER};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use common::{http, login, session_cookie, set_cookie, start_server};
 use uplink_tx_log::Registry;
 
-/// The status line of a GET of `/`, with `credentials` (`user:password`)
-/// if given.
-async fn get(addr: std::net::SocketAddr, credentials: Option<&str>) -> String {
-    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-    let authorization = credentials.map_or(String::new(), |c| {
-        format!("Authorization: Basic {}\r\n", BASE64.encode(c))
-    });
-    stream
-        .write_all(
-            format!(
-                "GET / HTTP/1.1\r\nHost: localhost\r\n{authorization}Connection: close\r\n\r\n"
-            )
-            .as_bytes(),
-        )
-        .await
-        .unwrap();
-    let mut response = String::new();
-    stream.read_to_string(&mut response).await.unwrap();
+/// The status line of a GET of `/`, with `cookie` if given.
+async fn get(addr: std::net::SocketAddr, cookie: Option<&str>) -> String {
+    let cookie = cookie.map_or(String::new(), |c| format!("Cookie: {c}\r\n"));
+    let response = http(
+        addr,
+        false,
+        &format!("GET / HTTP/1.1\r\nHost: localhost\r\n{cookie}Connection: close\r\n\r\n"),
+    )
+    .await;
     response.lines().next().unwrap().to_owned()
 }
 
@@ -39,11 +28,14 @@ async fn serves_plain_http_without_tls() {
     )
     .unwrap();
     let (addr, _) = start_server(&config_path, Registry::new()).await;
-    assert_eq!(get(addr, None).await, "HTTP/1.1 401 Unauthorized");
+    assert_eq!(get(addr, None).await, "HTTP/1.1 303 See Other");
+    let response = login(addr, false).await;
+    // The cookie is sent back in the clear too.
+    assert!(!set_cookie(&response).contains("Secure"), "{response}");
     assert_eq!(
-        get(addr, Some(&format!("{USER}:{PASSWORD}"))).await,
+        get(addr, Some(&session_cookie(&response))).await,
         "HTTP/1.1 200 OK"
     );
     // The data directory is the config file's.
-    assert!(dir.path().join("data/db").is_dir());
+    assert!(dir.path().join("data/db/sessions.sqlite").is_file());
 }

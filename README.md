@@ -172,8 +172,8 @@ uplink is young. What it connects to so far:
 | Chat     | Matrix, and every network bridged to it     |                                            |
 | To-dos   | uplink's own                                | Google Tasks, Microsoft To Do, CalDAV      |
 
-It is for **one user per server**, by design. Signing in is HTTP basic
-authentication, so put uplink behind TLS (or keep it on loopback). An
+It is for **one user per server**, by design. Signing in is a password on
+a login page, so put uplink behind TLS (or keep it on loopback). An
 Android app is planned too; see [`docs/ROADMAP.md`](docs/ROADMAP.md) for
 the rest.
 
@@ -199,14 +199,14 @@ with the master key that seals accounts' tokens. Add your accounts to it
 ./result/bin/uplink serve
 ```
 
-Open <http://localhost:8443/> and sign in. The server listens on
-loopback only, without TLS, as `init` configures it; to reach it from
-elsewhere, put a reverse proxy that terminates TLS in front of it (e.g.
+Open <http://localhost:8443/> and log in with the password you gave
+`uplink init`. The server listens on loopback only, without TLS, as `init`
+configures it; to reach it from elsewhere, put a reverse proxy that terminates TLS in front of it (e.g.
 Caddy: `reverse_proxy 127.0.0.1:8443`; it must pass on the `Host` asked
 for, which Caddy does and nginx does with `proxy_set_header Host $host`),
 or give it a certificate of its own (`server.tls`). To change the password, put the output of
 `echo 'new password' | ./result/bin/uplink hash-password` in
-`server.password_bcrypt`.
+`server.password_bcrypt`; every browser then has to log in again.
 
 `uplink` reads `uplink.yaml` in the current directory; pass `--config PATH`
 otherwise. Relative paths in it are relative to its directory.
@@ -482,9 +482,10 @@ once, so a retry reruns only the tests that failed.
 
 For working on the UI, run `uplink serve` (on the example's
 `127.0.0.1:8443`, or another at `UPLINK_DEV_SERVER=host:port`) and
-`cd web && UPLINK_DEV_AUTH=alice:uplink pnpm dev`, then open
-<http://localhost:5173/>. Vite proxies `/ws` to the server,
-adding those credentials.
+`cd web && pnpm dev`, then open <http://localhost:5173/> and log in. Vite
+proxies `/api`, `/ws` and the login page to the server. The login page's
+stylesheet is the server's, embedded as it is built: `pnpm build` before
+building the server styles it.
 
 `web/src/generated/protocol.ts` is generated from `crates/uplink-protocol`;
 after changing wire types, regenerate it with

@@ -81,6 +81,8 @@
             # `uplink init` writes the example configuration, which a test
             # checks parses.
             || pkgs.lib.hasSuffix "/examples/uplink.yaml" path
+            # The login page, which uplink-server embeds.
+            || pkgs.lib.hasSuffix "/web/login.html" path
             # Patched dependencies, whole: their README is their doc.
             || pkgs.lib.hasInfix "/vendor/" path
             || craneLib.filterCargoSources path type;

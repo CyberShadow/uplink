@@ -3,7 +3,13 @@ use crate::shared::State;
 use crate::window::{of_window, Held, Listable, Listing, Subscribed, Window, Windows};
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::{stream::FuturesUnordered, StreamExt};
-use std::{convert::Infallible, future::Future, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    future::Future,
+    pin::{pin, Pin},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     sync::broadcast::{error::RecvError, Receiver},
     task::JoinHandle,
@@ -30,6 +36,8 @@ const CLOSE_INTERNAL_ERROR: u16 = 1011;
 /// The client speaks another version of the protocol: it is from another
 /// build, and should load anew.
 const CLOSE_PROTOCOL_VERSION: u16 = 4002;
+/// The session the connection was upgraded in is over (SPEC §13.1).
+const CLOSE_SIGNED_OUT: u16 = 4003;
 
 /// What sessions, and the keeper of their windows, need from the rest of
 /// the server.
@@ -127,11 +135,18 @@ pub struct Replay {
 }
 
 /// Speaks the uplink protocol on an upgraded WebSocket until either side
-/// ends the connection.
-pub async fn run_session(mut socket: WebSocket, hub: &Hub, backend: &impl Backend) {
+/// ends the connection, or `ended` resolves: the client is no longer
+/// signed in.
+pub async fn run_session(
+    mut socket: WebSocket,
+    hub: &Hub,
+    backend: &impl Backend,
+    ended: impl Future<Output = ()> + Send,
+) {
     let id = hub.session();
     let mut attending = None;
-    let Err(end) = session(&mut socket, hub, backend, id, &mut attending).await;
+    let ended = pin!(ended);
+    let Err(end) = session(&mut socket, hub, backend, id, &mut attending, ended).await;
     // Its attention ends with it.
     if attending.is_some() {
         if let Err(e) = backend.attend(id, attending, None).await {
@@ -181,6 +196,7 @@ async fn session(
     backend: &impl Backend,
     id: u64,
     attending: &mut Option<Place>,
+    mut ended: Pin<&mut (impl Future<Output = ()> + Send)>,
 ) -> Result<Infallible, End> {
     let mut deadline = Instant::now() + SILENCE_TIMEOUT;
 
@@ -236,6 +252,11 @@ async fn session(
             // What changed of the windows is sent once the entries that
             // came are, and the requests answered.
             biased;
+            // Before any more of its requests are done.
+            () = &mut ended => return Err(End::Close {
+                code: CLOSE_SIGNED_OUT,
+                reason: "signed out".into(),
+            }),
             msg = recv(socket, &mut deadline) => match msg? {
                 WsClientMsg::Ping { seq } => send(socket, &WsServerMsg::Pong { seq }).await?,
                 WsClientMsg::Hello { .. } => return Err(protocol_error("duplicate hello")),

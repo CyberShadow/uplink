@@ -18,9 +18,18 @@ mod embedded {
     refinery::embed_migrations!("migrations");
 }
 
+mod sessions_embedded {
+    refinery::embed_migrations!("sessions_migrations");
+}
+
 /// Path of the main database file under the data root (SPEC §4.1).
 pub fn db_path(data_root: &Path) -> PathBuf {
     data_root.join("db").join("uplink.sqlite")
+}
+
+/// Path of the browser sessions' database under the data root (SPEC §4.1).
+pub fn sessions_db_path(data_root: &Path) -> PathBuf {
+    data_root.join("db").join("sessions.sqlite")
 }
 
 /// Gathers the statistics the planner lacks (SPEC §4.2): of the tables
@@ -38,20 +47,7 @@ pub fn optimize(conn: &Connection) -> Result<()> {
 /// embedded set (an applied migration was edited or removed).
 pub fn open(data_root: &Path) -> Result<Connection> {
     let path = db_path(data_root);
-    let dir = path.parent().expect("db_path has a parent");
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-
-    let mut conn =
-        Connection::open(&path).with_context(|| format!("opening {}", path.display()))?;
-
-    let journal_mode: String =
-        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
-    ensure!(
-        journal_mode == "wal",
-        "{}: could not enable WAL (journal_mode is {journal_mode})",
-        path.display()
-    );
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    let mut conn = open_wal(&path)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     configure(&conn, WRITER_CACHE_KIB)?;
 
@@ -72,6 +68,36 @@ pub fn open(data_root: &Path) -> Result<Connection> {
     // whole tables, as they must, once.
     watch::watch(&conn);
 
+    Ok(conn)
+}
+
+/// Opens the browser sessions' database under `data_root`, creating it if
+/// needed, and runs pending migrations. It is apart from the main one, as
+/// its writes are not the dispatcher's (SPEC §4.2).
+pub fn open_sessions(data_root: &Path) -> Result<Connection> {
+    let path = sessions_db_path(data_root);
+    let mut conn = open_wal(&path)?;
+    sessions_embedded::migrations::runner()
+        .set_grouped(true)
+        .run(&mut conn)
+        .with_context(|| format!("migrating {}", path.display()))?;
+    Ok(conn)
+}
+
+/// Opens the database at `path` for writing, creating it and its directory
+/// if needed, in WAL mode.
+fn open_wal(path: &Path) -> Result<Connection> {
+    let dir = path.parent().expect("a database's path has a parent");
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let journal_mode: String =
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+    ensure!(
+        journal_mode == "wal",
+        "{}: could not enable WAL (journal_mode is {journal_mode})",
+        path.display()
+    );
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
     Ok(conn)
 }
 
@@ -220,6 +246,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         drop(open(dir.path()).unwrap());
         drop(open(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn sessions_open_migrate_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_sessions(dir.path()).unwrap();
+        assert!(sessions_db_path(dir.path()).is_file());
+        assert_eq!(pragma::<String>(&conn, "journal_mode"), "wal");
+        assert_eq!(pragma::<i64>(&conn, "synchronous"), 1); // NORMAL
+        conn.execute(
+            "INSERT INTO session (token_hash, credential, created_at, last_seen_at,
+                                  user_agent, address)
+             VALUES (x'01', x'02', 3, 4, 'agent', 'address')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let conn = open_sessions(dir.path()).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM session", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
     }
 
     /// SPEC §4.2 / §15.7: startup must refuse a database whose applied

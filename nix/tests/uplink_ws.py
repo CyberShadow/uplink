@@ -13,25 +13,40 @@ written then loses the request.
 """
 
 import asyncio
-import base64
+import http.client
 import json
 import os
 import ssl
 import sys
+from urllib.parse import urlencode, urlsplit
 
 from websockets.asyncio.client import connect
 
 
+def log_in(context):
+    """Logs in on the login page: the `Cookie` that signs in."""
+    url = os.environ["UPLINK_URL"]
+    server = http.client.HTTPSConnection(urlsplit(url).netloc, context=context)
+    server.request(
+        "POST",
+        "/login",
+        urlencode({"password": os.environ["UPLINK_PASSWORD"]}),
+        {"Origin": url, "Content-Type": "application/x-www-form-urlencoded"},
+    )
+    response = server.getresponse()
+    assert response.status == 303, (response.status, response.read())
+    cookie = response.getheader("Set-Cookie").split(";")[0]
+    server.close()
+    return cookie
+
+
 def session():
     context = ssl.create_default_context(cafile=os.environ["UPLINK_CA"])
-    credentials = f"{os.environ['UPLINK_USER']}:{os.environ['UPLINK_PASSWORD']}"
     return connect(
         os.environ["UPLINK_URL"].replace("https://", "wss://", 1) + "/ws",
         ssl=context,
         subprotocols=["uplink.v1"],
-        additional_headers={
-            "Authorization": "Basic " + base64.b64encode(credentials.encode()).decode()
-        },
+        additional_headers={"Cookie": log_in(context)},
     )
 
 

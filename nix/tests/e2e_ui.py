@@ -28,6 +28,21 @@ def subjects(page):
     return [row.locator("[class*=subject]").inner_text() for row in rows.all()]
 
 
+def sign_in(page):
+    """Signs the page's browser in on the login page, on the way to the
+    Inbox, which it comes to."""
+    url = os.environ["UPLINK_URL"]
+    page.goto(url + "/inbox")
+    expect(page).to_have_url(url + "/login?next=%2Finbox")
+    log_in(page, os.environ["UPLINK_PASSWORD"])
+    expect(page).to_have_url(url + "/inbox")
+
+
+def log_in(page, password):
+    page.get_by_label("Password").fill(password)
+    page.get_by_role("button", name="Log in").click()
+
+
 def inbox(page):
     page.goto(os.environ["UPLINK_URL"] + "/inbox")
     expect(page.get_by_role("listbox", name="Messages").get_by_role("option")).not_to_have_count(0, timeout=30000)
@@ -770,8 +785,8 @@ def hostile(page):
         "url": popup.value.url,
         "opener": popup.value.evaluate("window.opener !== null"),
         "referer": popup.value.evaluate("document.referrer"),
-        # The sender's page, of another site, with the browser's
-        # credentials for uplink: neither its WebSocket nor its images.
+        # The sender's page, of another site, with the browser's session
+        # cookie for uplink: neither its WebSocket nor its images.
         "reached": popup.value.evaluate(
             """async (origin) => await Promise.all([
                 new Promise((done) => {
@@ -1340,19 +1355,38 @@ def layout(page):
     }
 
 
+def auth(page):
+    """A browser signed out is sent to the login page, which runs no script,
+    and, signed in there, back to the page it asked for."""
+    url = os.environ["UPLINK_URL"]
+    response = page.goto(url + "/todos")
+    expect(page).to_have_url(url + "/login?next=%2Ftodos")
+    csp = response.header_value("content-security-policy")
+    assert "default-src 'none'" in csp, csp
+    expect(page.locator("script")).to_have_count(0)
+    page.screenshot(path=f"{SHOTS}/login.png")
+
+    log_in(page, "not " + os.environ["UPLINK_PASSWORD"])
+    expect(page.get_by_role("alert")).to_have_text("Incorrect password.")
+    # The browser's report of the refusal.
+    errors[:] = [e for e in errors if "401" not in e]
+
+    log_in(page, os.environ["UPLINK_PASSWORD"])
+    expect(page).to_have_url(url + "/todos")
+    # The app, loaded: its to-dos' view.
+    expect(page.get_by_label("New to-do")).to_be_attached()
+    return {}
+
+
 STEPS = {
     f.__name__: f
-    for f in [layout_fixture, read, archive, undo, label, search, reply, matrix, todos, home, home_mobile, history, trash, attachment, tabs, room_draft, hostile, hostile_matrix, room_history, room_keys, layout]
+    for f in [layout_fixture, read, archive, undo, label, search, reply, matrix, todos, home, home_mobile, history, trash, attachment, tabs, room_draft, hostile, hostile_matrix, room_history, room_keys, layout, auth]
 }
 
 step = STEPS[sys.argv[1]]
 with sync_playwright() as p:
     browser = getattr(p, sys.argv[2] if len(sys.argv) > 2 else "chromium").launch()
     context_options = {}
-    if step is not layout_fixture:
-        context_options["http_credentials"] = {
-            "username": os.environ["UPLINK_USER"], "password": os.environ["UPLINK_PASSWORD"],
-        }
     if step is layout:
         context_options.update(is_mobile=True, has_touch=True, device_scale_factor=1, color_scheme="light")
     context = browser.new_context(
@@ -1365,7 +1399,10 @@ with sync_playwright() as p:
     if step is not layout:
         page.on("console", lambda m: m.type in ("error", "warning") and errors.append(f"{m.text} at {m.location['url']}"))
     page.on("pageerror", lambda e: errors.append(str(e)))
-    if step not in (layout_fixture, layout):
+    # `auth` signs in itself; the fixture's pages are its own.
+    if step not in (layout_fixture, auth):
+        sign_in(page)
+    if step not in (layout_fixture, layout, auth):
         inbox(page)
     result = step(page)
     browser.close()

@@ -120,7 +120,9 @@ async fn serve(state: Arc<Mutex<State>>, hub: Arc<Hub>) -> std::net::SocketAddr 
     let app = Router::new().route(
         "/ws",
         get(move |ws: WebSocketUpgrade| async move {
-            ws.on_upgrade(move |socket| async move { run_session(socket, &hub, &*backend).await })
+            ws.on_upgrade(move |socket| async move {
+                run_session(socket, &hub, &*backend, std::future::pending()).await
+            })
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
