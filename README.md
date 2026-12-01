@@ -186,6 +186,9 @@ nix build                      # result/bin/uplink, with the web UI built in
 ./result/bin/uplink init       # writes uplink.yaml, asking for a user and password
 ```
 
+(`nix build .#static` builds it as one static executable instead, which
+runs on any Linux of its architecture, without Nix.)
+
 `uplink init` writes `uplink.yaml` (a copy of `examples/uplink.yaml`,
 with your user and password hash) and makes its data directory, `data`,
 with the master key that seals accounts' tokens. Add your accounts to it

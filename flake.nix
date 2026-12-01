@@ -120,6 +120,14 @@
           meta.mainProgram = "uplink";
         });
 
+        # The same, as one static executable, for binary releases (Linux
+        # only).
+        uplinkStatic = import ./nix/static {
+          inherit nixpkgs system rust-overlay crane;
+          src = cargoSrc;
+          web = uplinkWeb;
+        };
+
         # ── backend tests ──────────────────────────────────────────────────
         # The workspace's test binaries, built once, and tests.json: each
         # test (not ignored) with the binary and package directory it runs
@@ -318,6 +326,9 @@
             mkdir $out
           '';
         } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+          # Builds, and is static.
+          static = uplinkStatic;
+
           # NixOS VM tests (SPEC §15.10).
           integration-gmail = import ./nix/tests/gmail.nix {
             inherit pkgs emulate;
@@ -341,6 +352,7 @@
           uplinkWeb = uplinkWeb;
           uplinkWebDeps = uplinkWebDeps;
         } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+          static = uplinkStatic;
           # The README's, in docs/screenshots/ (a NixOS VM, so Linux only).
           screenshots = import ./nix/screenshots {
             inherit pkgs emulate;
