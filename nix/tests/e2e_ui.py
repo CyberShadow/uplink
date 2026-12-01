@@ -1376,27 +1376,40 @@ def auth(page):
     # The app, loaded: its to-dos' view.
     expect(page.get_by_label("New to-do")).to_be_attached()
 
-    log_out(page, "Log out")
+    account(page, "Log out")
     expect(page).to_have_url(url + "/login")
     page.goto(url + "/")
     expect(page).to_have_url(url + "/login?next=%2F")
 
-    # Another browser, signed in beside this one.
-    other = new_page()
+    # Another browser, of its own kind, signed in beside this one.
+    other = new_page(user_agent="uplink-e2e/1.0")
     sign_in(page)
     sign_in(other)
     other.goto(url + "/todos")
     expect(other.get_by_label("New to-do")).to_be_attached()
-    log_out(page, "Log out everywhere…")
+    account(page, "Log out everywhere…")
     page.get_by_role("alertdialog").get_by_role("button", name="Log out everywhere").click()
     expect(page).to_have_url(url + "/login")
     signed_out(other, "/login?next=%2Ftodos")
     log_in(other, os.environ["UPLINK_PASSWORD"])
     expect(other).to_have_url(url + "/todos")
-    return {}
+
+    # Signed out from this one.
+    sign_in(page)
+    account(page, "Browser sessions…")
+    sessions = page.get_by_role("dialog", name="Browser sessions").get_by_role("listitem")
+    expect(sessions).to_have_count(2)
+    here = sessions.filter(has_text="This browser")
+    expect(here).to_have_count(1)
+    expect(here).to_contain_text("Chrome on Linux")
+    page.screenshot(path=f"{SHOTS}/sessions.png")
+    sessions.filter(has_text="uplink-e2e/1.0").get_by_role("button", name="Revoke").click()
+    expect(sessions).to_have_count(1)
+    expect(sessions).to_contain_text("This browser")
+    signed_out(other, "/login?next=%2Ftodos")
 
 
-def log_out(page, item):
+def account(page, item):
     page.get_by_role("button", name="Account", exact=True).click()
     page.get_by_role("menuitem", name=item, exact=True).click()
 

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'preact/hooks'
-import { ALT, type Binding, boundActions, KEYMAP, MOD, pendingSequence, useTakeFocus } from '../keymap'
+import { useRef, useState } from 'preact/hooks'
+import { ALT, type Binding, boundActions, KEYMAP, MOD, pendingSequence, useModalKeys, useTakeFocus } from '../keymap'
 import styles from './Overlay.module.css'
 import { Backdrop } from './Backdrop'
 
@@ -9,16 +9,7 @@ export function Help({ close }: { close: () => void }) {
   // which go on to it; once closed, the focus is back where it was.
   const dialog = useRef<HTMLDivElement>(null)
   useTakeFocus(dialog)
-  useEffect(() => {
-    const keys = (event: KeyboardEvent) => {
-      event.stopPropagation()
-      if (event.key !== 'Escape' && event.key !== '?') return
-      event.preventDefault()
-      close()
-    }
-    window.addEventListener('keydown', keys, true)
-    return () => window.removeEventListener('keydown', keys, true)
-  }, [close])
+  useModalKeys(close, '?')
   // As bound when it opened, which is what it is shown over.
   const [here] = useState(boundActions)
   const rows = (bindings: Binding[]) => (

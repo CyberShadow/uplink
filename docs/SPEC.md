@@ -5224,6 +5224,16 @@ first. The cookie is left to it, as it names no session. The WebSockets of
 the sessions ended close at once (code 4003, §5.1), which has their tabs
 go to the login page by themselves.
 
+**The browsers signed in** are listed by the account menu's dialog:
+`GET /api/sessions` answers the live sessions (`BrowserSession`s), the
+request's own first and then the last used, each with its id, the
+`User-Agent` and address recorded at its login (behind a proxy, the
+proxy's address), when it logged in and was last used, and whether it is
+the request's; not its token, nor the token's hash. `DELETE
+/api/sessions/:id` ends one, as logging out does (`204`, or `404` if no
+live session has the id). The request's own may be ended too; the dialog,
+asked to, logs out.
+
 **Changing the password** ends every session, whether the server is running
 (§3.3), which closes their WebSockets at once (code 4003, §5.1), or not.
 bcrypt salts every hash, so hashing the same password anew does too.
@@ -6042,8 +6052,8 @@ browser (`localStorage`): it is the view's, not the mailbox's. A Matrix
 account's rooms nest in its spaces (§9.5), each foldable; folded, a
 space counts what is unread in its rooms.
 
-The header's end has the account menu: logging out, here or everywhere,
-which asks first (§13.1).
+The header's end has the account menu: the browsers signed in, and logging
+out, here or everywhere, which asks first (§13.1).
 
 Narrow (under 720 px wide, as a phone), the nav is a drawer, opened from
 a menu button in the header and closed by going anywhere; message rows

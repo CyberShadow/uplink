@@ -9,7 +9,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
-    Extension, Form,
+    Extension, Form, Json,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use sha2::{Digest, Sha256};
@@ -20,6 +20,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
+use uplink_protocol::BrowserSession;
 use uplink_storage::rusqlite::{self, params, Connection, OptionalExtension};
 
 /// The session cookie's name.
@@ -159,11 +160,46 @@ impl Sessions {
         Ok(true)
     }
 
-    /// Forgets the session `id`: whether there was one.
-    fn revoke(&mut self, id: SessionId) -> rusqlite::Result<bool> {
-        let deleted = self
-            .0
-            .execute("DELETE FROM session WHERE id = ?1", [id.0])?;
+    /// The live sessions: `current` first, then the last used.
+    fn list(
+        &mut self,
+        credential: &Credential,
+        current: SessionId,
+        now: i64,
+    ) -> rusqlite::Result<Vec<BrowserSession>> {
+        self.0
+            .prepare(
+                "SELECT id, user_agent, address, created_at, last_seen_at, id = ?3 AS current
+                 FROM session WHERE credential = ?1 AND last_seen_at > ?2
+                 ORDER BY current DESC, last_seen_at DESC",
+            )?
+            .query_map(
+                params![credential, now - millis(SESSION_IDLE), current.0],
+                |row| {
+                    Ok(BrowserSession {
+                        id: row.get("id")?,
+                        user_agent: row.get("user_agent")?,
+                        address: row.get("address")?,
+                        created_at: row.get("created_at")?,
+                        last_seen_at: row.get("last_seen_at")?,
+                        current: row.get("current")?,
+                    })
+                },
+            )?
+            .collect()
+    }
+
+    /// Forgets the live session `id`: whether there was one.
+    fn revoke(
+        &mut self,
+        id: SessionId,
+        credential: &Credential,
+        now: i64,
+    ) -> rusqlite::Result<bool> {
+        let deleted = self.0.execute(
+            "DELETE FROM session WHERE id = ?1 AND credential = ?2 AND last_seen_at > ?3",
+            params![id.0, credential, now - millis(SESSION_IDLE)],
+        )?;
         Ok(deleted > 0)
     }
 
@@ -235,12 +271,22 @@ impl Auth {
         forgotten.context("forgetting another password's sessions")
     }
 
-    /// Ends the session `id`.
-    pub async fn revoke(&self, id: SessionId) -> Result<()> {
-        let revoked = self.db(move |sessions| sessions.revoke(id)).await;
+    /// The live sessions, `current`'s first.
+    pub async fn list(&self, current: Session) -> Result<Vec<BrowserSession>> {
+        let credential = credential(&self.password_bcrypt.load());
+        self.db(move |sessions| sessions.list(&credential, current.id, now_ms()))
+            .await
+            .context("listing the sessions")
+    }
+
+    /// Ends the session `id`: whether there was one.
+    pub async fn revoke(&self, id: SessionId) -> Result<bool> {
+        let credential = credential(&self.password_bcrypt.load());
+        let revoked = self
+            .db(move |sessions| sessions.revoke(id, &credential, now_ms()))
+            .await;
         self.revoked.send_replace(());
-        revoked.context("ending a session")?;
-        Ok(())
+        revoked.context("ending a session")
     }
 
     /// Ends every session.
@@ -519,7 +565,7 @@ pub(crate) async fn logout(
     State(state): State<AppState>,
     Extension(session): Extension<Session>,
 ) -> Response {
-    ended(state.auth.revoke(session.id).await)
+    ended(state.auth.revoke(session.id).await.map(drop))
 }
 
 /// Logs out everywhere: ends every session.
@@ -530,6 +576,29 @@ pub(crate) async fn logout_everywhere(State(state): State<AppState>) -> Response
 fn ended(revoked: Result<()>) -> Response {
     match revoked {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// The browsers signed in.
+pub(crate) async fn list_sessions(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+) -> Response {
+    match state.auth.list(session).await {
+        Ok(sessions) => ([(header::CACHE_CONTROL, "no-store")], Json(sessions)).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// Signs a browser out: the request's own too, if asked.
+pub(crate) async fn revoke_session(
+    State(state): State<AppState>,
+    extract::Path(id): extract::Path<i64>,
+) -> Response {
+    match state.auth.revoke(SessionId(id)).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => internal(e),
     }
 }
@@ -662,14 +731,49 @@ mod tests {
         let a = start(&mut sessions, NOW);
         let b = start(&mut sessions, NOW);
         let id = sessions.authenticate(&a, &OF, NOW).unwrap().unwrap();
-        assert!(sessions.revoke(id).unwrap());
-        assert!(!sessions.revoke(id).unwrap());
+        assert!(sessions.revoke(id, &OF, NOW).unwrap());
+        assert!(!sessions.revoke(id, &OF, NOW).unwrap());
         assert_eq!(sessions.authenticate(&a, &OF, NOW).unwrap(), None);
         assert!(sessions.authenticate(&b, &OF, NOW).unwrap().is_some());
         start(&mut sessions, NOW);
         assert_eq!(sessions.revoke_all().unwrap(), 2);
         assert_eq!(sessions.authenticate(&b, &OF, NOW).unwrap(), None);
         assert_eq!(count(&sessions), 0);
+    }
+
+    #[test]
+    fn only_live_sessions_are_listed_and_revoked() {
+        let (_dir, mut sessions) = sessions();
+        let idle = start(&mut sessions, NOW);
+        let idle = sessions.authenticate(&idle, &OF, NOW).unwrap().unwrap();
+        let other = [2; 32];
+        let of_another = sessions
+            .create(&other, "agent", "192.0.2.1", NOW + 1)
+            .unwrap();
+        let of_another = sessions
+            .authenticate(&of_another, &other, NOW + 1)
+            .unwrap()
+            .unwrap();
+        let [a, b, c] = [2, 3, 4].map(|after| {
+            let token = start(&mut sessions, NOW + after);
+            sessions
+                .authenticate(&token, &OF, NOW + after)
+                .unwrap()
+                .unwrap()
+        });
+        // `idle` is idle too long from now, though not yet forgotten.
+        let now = NOW + IDLE;
+        let listed: Vec<(i64, bool)> = sessions
+            .list(&OF, b, now)
+            .unwrap()
+            .iter()
+            .map(|session| (session.id, session.current))
+            .collect();
+        // The one asking, then the last used first.
+        assert_eq!(listed, [(b.0, true), (c.0, false), (a.0, false)]);
+        assert!(!sessions.revoke(idle, &OF, now).unwrap());
+        assert!(!sessions.revoke(of_another, &OF, now).unwrap());
+        assert_eq!(count(&sessions), 5);
     }
 
     #[test]
@@ -732,9 +836,9 @@ mod tests {
         let other = log_in(&auth).await;
         let mut ended = std::pin::pin!(auth.ended(session));
         assert!(goes_on(&mut ended).await);
-        auth.revoke(other.id).await.unwrap();
+        assert!(auth.revoke(other.id).await.unwrap());
         assert!(goes_on(&mut ended).await);
-        auth.revoke(session.id).await.unwrap();
+        assert!(auth.revoke(session.id).await.unwrap());
         assert!(!goes_on(&mut ended).await);
     }
 

@@ -862,6 +862,35 @@ export type UploadedBlob = { blob: BlobId,
  */
 size: number, };
 
+/**
+ * A browser signed in (SPEC §13.1), as `GET /api/sessions` lists it.
+ */
+export type BrowserSession = { 
+/**
+ * What it is revoked by.
+ */
+id: number, 
+/**
+ * The browser's `User-Agent` at login.
+ */
+user_agent: string, 
+/**
+ * The address it logged in from: a proxy's, behind one.
+ */
+address: string, 
+/**
+ * When it logged in, in milliseconds since the epoch.
+ */
+created_at: number, 
+/**
+ * When it was last used, within an hour.
+ */
+last_seen_at: number, 
+/**
+ * Whether it is the asking request's.
+ */
+current: boolean, };
+
 export type DraftAttachmentId = number;
 
 /**
@@ -1865,4 +1894,4 @@ export type CalendarChanged = { account: string, };
 export const ROOM_UNREAD_COUNTED = 1000
 
 /** Of these types: what `Hello` says the client speaks. */
-export const PROTOCOL_VERSION = "020ed8759bb98683"
+export const PROTOCOL_VERSION = "0607b16c6db1735b"

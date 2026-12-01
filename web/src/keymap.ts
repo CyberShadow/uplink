@@ -295,6 +295,21 @@ export function useEscape(close: (() => void) | null) {
   }, [close])
 }
 
+/** Keeps the keys from what is behind a dialog, while it is mounted: they
+ * reach nothing, and Esc, or one of `also`, closes it. */
+export function useModalKeys(close: () => void, also?: string) {
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => {
+      event.stopPropagation()
+      if (event.key !== 'Escape' && event.key !== also) return
+      event.preventDefault()
+      close()
+    }
+    window.addEventListener('keydown', keys, true)
+    return () => window.removeEventListener('keydown', keys, true)
+  }, [close, also])
+}
+
 /** A list's moves to the next and previous of it: by j/k, and by the
  * arrows, as Slack's and Discord's lists move (not where an arrow
  * scrolls, as in an open conversation). */

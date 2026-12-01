@@ -1218,6 +1218,26 @@ pub enum ErrorCode {
     Internal,
 }
 
+// ── browser sessions ──────────────────────────────────────────────────────
+
+/// A browser signed in (SPEC §13.1), as `GET /api/sessions` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserSession {
+    /// What it is revoked by.
+    pub id: i64,
+    /// The browser's `User-Agent` at login.
+    pub user_agent: String,
+    /// The address it logged in from: a proxy's, behind one.
+    pub address: String,
+    /// When it logged in, in milliseconds since the epoch.
+    pub created_at: i64,
+    /// When it was last used, within an hour.
+    pub last_seen_at: i64,
+    /// Whether it is the asking request's.
+    pub current: bool,
+}
+
 // ── log entries ───────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

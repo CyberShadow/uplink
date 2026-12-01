@@ -6,7 +6,7 @@ use axum::{
     http::{header, HeaderMap, Method, StatusCode, Uri},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
     Extension, Json, Router,
 };
 use hyper::body::Incoming;
@@ -596,6 +596,8 @@ fn build_app(state: AppState) -> Router {
         .route("/api/session", get(auth::session_status))
         .route("/api/logout", post(auth::logout))
         .route("/api/logout-everywhere", post(auth::logout_everywhere))
+        .route("/api/sessions", get(auth::list_sessions))
+        .route("/api/sessions/:id", delete(auth::revoke_session))
         .fallback(static_file_handler)
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -1554,6 +1556,7 @@ mod tests {
     use http_body_util::BodyExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tower::ServiceExt;
+    use uplink_protocol::BrowserSession;
 
     // password = "testpass", cost = 4 (min cost for fast tests)
     const TEST_BCRYPT: &str = "$2b$04$G1zE/xiQeRXdPalTbG/Quu55uU6n5a9ICljrYbTpceT/qklM.0yay";
@@ -1699,6 +1702,8 @@ mod tests {
             (Method::POST, "/api/blobs"),
             (Method::POST, "/api/logout"),
             (Method::POST, "/api/logout-everywhere"),
+            (Method::GET, "/api/sessions"),
+            (Method::DELETE, "/api/sessions/1"),
             (Method::GET, "/assets/index-x.js"),
             (Method::GET, "/ws"),
             // Only pages are gone to.
@@ -1893,6 +1898,91 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         assert_eq!(session_status(&state, &a).await, StatusCode::UNAUTHORIZED);
         assert_eq!(session_status(&state, &b).await, StatusCode::UNAUTHORIZED);
+    }
+
+    /// A new session's `Cookie`, logged in by a browser calling itself
+    /// `agent`.
+    async fn signed_in_as(state: &AppState, agent: &str) -> String {
+        let token = state
+            .auth
+            .login(
+                TEST_PASS.to_owned(),
+                agent.to_owned(),
+                "192.0.2.1".to_owned(),
+            )
+            .await
+            .unwrap()
+            .expect("the test password is the configured one");
+        format!("uplink-session={token}")
+    }
+
+    /// The sessions listed to the browser sending `cookie`, and the
+    /// response's text.
+    async fn list_sessions(state: &AppState, cookie: &str) -> (Vec<BrowserSession>, String) {
+        let headers = [(header::COOKIE, cookie)];
+        let response = ask(state, Method::GET, "/api/sessions", &headers).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body = text(response).await;
+        (serde_json::from_str(&body).unwrap(), body)
+    }
+
+    #[tokio::test]
+    async fn sessions_are_listed_without_secrets() {
+        let state = test_state();
+        let a = signed_in_as(&state, "A").await;
+        let b = signed_in_as(&state, "B").await;
+        for (cookie, order) in [(&a, ["A", "B"]), (&b, ["B", "A"])] {
+            let (sessions, body) = list_sessions(&state, cookie).await;
+            let listed: Vec<_> = sessions
+                .iter()
+                .map(|s| (s.user_agent.as_str(), s.address.as_str(), s.current))
+                .collect();
+            assert_eq!(
+                listed,
+                [
+                    (order[0], "192.0.2.1", true),
+                    (order[1], "192.0.2.1", false)
+                ]
+            );
+            // The wire type has no other keys (`deny_unknown_fields`), and
+            // of no key is a token.
+            for cookie in [&a, &b] {
+                let token = cookie.strip_prefix("uplink-session=").unwrap();
+                assert!(!body.contains(token), "{body}");
+            }
+            assert!(!body.contains("token"), "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn revoking_a_session_by_id() {
+        let state = test_state();
+        let a = signed_in_as(&state, "A").await;
+        let b = signed_in_as(&state, "B").await;
+        let id = list_sessions(&state, &b).await.0[0].id;
+        let revoke = |uri: String| {
+            let (state, a) = (&state, &a);
+            async move {
+                let headers = [(header::COOKIE, a.as_str())];
+                ask(state, Method::DELETE, &uri, &headers).await.status()
+            }
+        };
+        let uri = format!("/api/sessions/{id}");
+        assert_eq!(revoke(uri.clone()).await, StatusCode::NO_CONTENT);
+        assert_eq!(session_status(&state, &b).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(revoke(uri).await, StatusCode::NOT_FOUND);
+        assert_eq!(
+            revoke("/api/sessions/x".to_owned()).await,
+            StatusCode::BAD_REQUEST
+        );
+        // The asking session's own too.
+        let own = list_sessions(&state, &a).await.0[0].id;
+        assert_eq!(
+            revoke(format!("/api/sessions/{own}")).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(session_status(&state, &a).await, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

@@ -145,6 +145,7 @@ fn declarations() -> String {
         DraftContent,
         BlobId,
         UploadedBlob,
+        BrowserSession,
         DraftAttachmentId,
         DraftAttachment,
         Draft,

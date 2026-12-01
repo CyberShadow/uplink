@@ -94,10 +94,77 @@ describe('account menu', () => {
     await user.click(screen.getByRole('menuitem', { name: item }))
   }
 
-  it('offers to log out, here or everywhere', async () => {
+  it('offers the browser sessions, and to log out, here or everywhere', async () => {
     const user = await start()
     await user.click(screen.getByRole('button', { name: 'Account' }))
-    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Log out', 'Log out everywhere…'])
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'Browser sessions…',
+      'Log out',
+      'Log out everywhere…',
+    ])
+  })
+
+  /** Stubs the server's sessions: this browser's (1) and another's (2),
+   * those revoked gone. */
+  function stubSessions() {
+    const session = { address: '192.0.2.1', created_at: Date.parse('2026-11-09T15:00:00Z'), last_seen_at: Date.parse('2026-11-10T15:00:00Z') }
+    let sessions = [
+      { ...session, id: 1, current: true, user_agent: 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0' },
+      { ...session, id: 2, current: false, user_agent: 'curl/8.16.0' },
+    ]
+    const fetch = vi.fn((path: string, init?: RequestInit) => {
+      if (init?.method !== 'DELETE') return Promise.resolve(new Response(JSON.stringify(path === '/api/sessions' ? sessions : null)))
+      sessions = sessions.filter((s) => path !== `/api/sessions/${s.id}`)
+      return Promise.resolve(new Response(null, { status: 204 }))
+    })
+    const assign = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    vi.stubGlobal('location', { ...location, assign })
+    return { fetch, assign }
+  }
+
+  async function openSessions(user: ReturnType<typeof userEvent.setup>) {
+    await choose(user, 'Browser sessions…')
+    const dialog = within(screen.getByRole('dialog', { name: 'Browser sessions' }))
+    await dialog.findAllByRole('listitem')
+    return dialog
+  }
+
+  it('lists the browsers signed in, and revokes one', async () => {
+    const user = await start()
+    const { fetch } = stubSessions()
+    const dialog = await openSessions(user)
+    const [here, other] = dialog.getAllByRole('listitem')
+    expect(here.textContent).toBe(
+      'Firefox on LinuxThis browser192.0.2.1Signed in 2026-11-09 10:00Active 2026-11-10 10:00Revoke',
+    )
+    expect(other.textContent).toBe('curl/8.16.0192.0.2.1Signed in 2026-11-09 10:00Active 2026-11-10 10:00Revoke')
+    await user.click(within(other).getByRole('button', { name: 'Revoke' }))
+    await waitFor(() => expect(dialog.getAllByRole('listitem')).toHaveLength(1))
+    expect(fetch.mock.calls.map(([path, init]) => [path, init?.method ?? 'GET'])).toEqual([
+      ['/api/sessions', 'GET'],
+      ['/api/sessions/2', 'DELETE'],
+      ['/api/sessions', 'GET'],
+    ])
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Browser sessions' })).toBeNull()
+  })
+
+  it("logs out on revoking this browser's session", async () => {
+    const user = await start()
+    const { fetch, assign } = stubSessions()
+    const dialog = await openSessions(user)
+    await user.click(within(dialog.getAllByRole('listitem')[0]).getByRole('button', { name: 'Revoke' }))
+    await waitFor(() => expect(assign).toHaveBeenCalledWith('/login'))
+    expect(fetch).toHaveBeenLastCalledWith('/api/logout', { method: 'POST' })
+    expect(server.disconnected).toBe(true)
+  })
+
+  it('says so if the sessions cannot be listed', async () => {
+    const user = await start()
+    stubBrowser(502)
+    await choose(user, 'Browser sessions…')
+    expect((await screen.findByRole('alert')).textContent).toBe('Could not list the sessions: the server answered 502')
   })
 
   it.each([
