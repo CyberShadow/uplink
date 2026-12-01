@@ -310,6 +310,7 @@ for (const [name, filename, markdown, error] of [
     "Export &amp; archive.",
     "Export &#38; archive.",
     "Export &#x26; archive.",
+    "Mention @room.",
   ].map(
     (headline) => [
       `unsupported headline Markdown (${headline})`,

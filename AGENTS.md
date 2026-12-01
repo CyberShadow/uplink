@@ -14,7 +14,7 @@ Skip internal-only changes.
 
 Write a one-line headline about what users notice. Use only single-backtick
 code spans as markup. Outside code spans, avoid backticks, asterisks,
-underscores, square brackets, backslashes, tildes, autolinks, raw HTML,
+underscores, square brackets, backslashes, tildes, at signs, autolinks, raw HTML,
 character references, and leading Markdown block markers. Follow the headline
 with a blank line and a required Markdown body explaining what changed and
 how to use it. Write each paragraph on one line.

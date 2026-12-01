@@ -31,7 +31,8 @@ const headlineMarkup = new RegExp([
   /<[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*>/.source,
   /<[A-Za-z/!?]/.source,
   /&(?:[A-Za-z][A-Za-z0-9]{0,31}|#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6});/.source,
-  /[`*_\[\]\\~]/.source,
+  // GitHub takes @name for a mention, and lists the account as a contributor.
+  /[`*_\[\]\\~@]/.source,
 ].map((pattern) => `(?:${pattern})`).join("|"), "g");
 
 function escapeHtml(text) {
