@@ -2092,6 +2092,12 @@ describe('matrix', () => {
 
       expect(played).toEqual([])
 
+      // A reply in its thread, not unseen (not followed), changes what is
+      // listed of it, not what is shown: it is not shown again.
+      const { event_id, sender, sender_name, kind, redacted, msgtype } = lunch
+      const latest = { id: lunch.id + 1000, event_id: `${event_id}-reply`, sender, sender_name, kind, redacted, msgtype, body: 'Sure' }
+      server.unseen('quiet', [message(old), message({ ...lunch, thread: { replies: 1, latest } })])
+
       // Of an interrupting bucket's: it stays until dismissed, with sound.
       const mail = (entry: Entry): Unseen => ({ kind: 'mail', conversation: 'a-t1', entry })
       const rent = server.deliver('a', 'Rent', ['INBOX', 'UNREAD'], 't1')

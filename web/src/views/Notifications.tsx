@@ -75,8 +75,10 @@ export function useNotifications(route: (path: string) => void) {
             standing.delete(tag)
             continue
           }
-          // As it was, of what it shows.
-          if (stands?.key === newest.key && JSON.stringify(was.get(newest.key)) === JSON.stringify(newest)) continue
+          // As it was, of what it shows: what else of the message changed
+          // (as its thread's replies, of a root) is not told of again.
+          const previous = was.get(newest.key)
+          if (stands?.key === newest.key && previous !== undefined && sameShown(previous.item, newest.item)) continue
           // Of what came before, edited or standing again: quietly.
           const notification = notify(urgency, was.has(newest.key), newest.item, tag, route)
           standing.set(tag, { key: newest.key, notification })
@@ -132,6 +134,11 @@ function shownOf(unseen: Unseen): { title: string; body: string; path: string } 
       }
     }
   }
+}
+
+/** Whether a notification of `a` shows the same as one of `b`. */
+function sameShown(a: Unseen, b: Unseen): boolean {
+  return JSON.stringify(shownOf(a)) === JSON.stringify(shownOf(b))
 }
 
 /** The room's sound as Element sets it. Uplink's sound plays if there
