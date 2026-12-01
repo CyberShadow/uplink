@@ -1,5 +1,5 @@
 # uplink's configuration; see README.md. `uplink init` writes this file,
-# with the user and password it asks for. Relative paths are relative to
+# with the password it asks for. Relative paths are relative to
 # this file's directory.
 
 server:
@@ -10,12 +10,10 @@ server:
   # tls:
   #   cert: /path/to/cert.pem   # PEM, full chain
   #   key: /path/to/key.pem     # PEM, unencrypted
-  basic_auth:
-    user: alice
-    # bcrypt hash of "uplink": a well-known password, for trying uplink on
-    # loopback only. `uplink init` writes your own instead; make one by
-    # hand with: uplink hash-password
-    password_bcrypt: "$2b$12$Z5QelJuvdiqVHbPGIlx/d.zNmaHFLs5vXr41y3ucCcBkndL6tErju"
+  # bcrypt hash of "uplink": a well-known password, for trying uplink on
+  # loopback only. `uplink init` writes your own instead; make one by
+  # hand with: uplink hash-password
+  password_bcrypt: "$2b$12$Z5QelJuvdiqVHbPGIlx/d.zNmaHFLs5vXr41y3ucCcBkndL6tErju"
 
 # Everything uplink keeps: the database, mail, the master key sealing
 # accounts' tokens, and Matrix stores.

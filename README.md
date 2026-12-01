@@ -183,14 +183,14 @@ You need [Nix](https://nixos.org/download) with flakes.
 
 ```sh
 nix build                      # result/bin/uplink, with the web UI built in
-./result/bin/uplink init       # writes uplink.yaml, asking for a user and password
+./result/bin/uplink init       # writes uplink.yaml, asking for a password
 ```
 
 (`nix build .#static` builds it as one static executable instead, which
 runs on any Linux of its architecture, without Nix.)
 
 `uplink init` writes `uplink.yaml` (a copy of `examples/uplink.yaml`,
-with your user and password hash) and makes its data directory, `data`,
+with your password hash) and makes its data directory, `data`,
 with the master key that seals accounts' tokens. Add your accounts to it
 (the next sections), and:
 
@@ -206,7 +206,7 @@ Caddy: `reverse_proxy 127.0.0.1:8443`; it must pass on the `Host` asked
 for, which Caddy does and nginx does with `proxy_set_header Host $host`),
 or give it a certificate of its own (`server.tls`). To change the password, put the output of
 `echo 'new password' | ./result/bin/uplink hash-password` in
-`server.basic_auth.password_bcrypt`.
+`server.password_bcrypt`.
 
 `uplink` reads `uplink.yaml` in the current directory; pass `--config PATH`
 otherwise. Relative paths in it are relative to its directory.
@@ -429,7 +429,7 @@ The flake provides a module that runs uplink as a systemd service:
               # tls = { cert = "/path/cert.pem"; key = "/path/key.pem"; };
               server = {
                 bind = "127.0.0.1:8443";
-                basic_auth = { user = "alice"; password_bcrypt = "$2b$12$..."; };
+                password_bcrypt = "$2b$12$...";
               };
               accounts = [{
                 id = "alice-gmail";
@@ -461,7 +461,7 @@ systemctl restart uplink
 ```
 
 Changing accounts in the configuration needs a restart; TLS and
-basic-auth changes apply live.
+password changes apply live.
 
 ## Development
 

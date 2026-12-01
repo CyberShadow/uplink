@@ -41,10 +41,7 @@ pkgs.testers.nixosTest {
           bind = "127.0.0.1:8443";
           tls = { cert = "${certs}/cert.pem"; key = "${certs}/key.pem"; };
           # password: testpass
-          basic_auth = {
-            user = "alice";
-            password_bcrypt = "$2y$10$f6FV2hxq2bDQpdC9Agjf3.41Cw0OIwOPjFgnboZw0NFMP1hkv6Uwa";
-          };
+          password_bcrypt = "$2y$10$f6FV2hxq2bDQpdC9Agjf3.41Cw0OIwOPjFgnboZw0NFMP1hkv6Uwa";
         };
         send_delay_secs = 2;
         accounts = [

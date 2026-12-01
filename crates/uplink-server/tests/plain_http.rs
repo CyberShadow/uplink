@@ -35,9 +35,7 @@ async fn serves_plain_http_without_tls() {
     let config_path = dir.path().join("uplink.yaml");
     std::fs::write(
         &config_path,
-        format!(
-            "server:\n  bind: \"127.0.0.1:0\"\n  basic_auth:\n    user: {USER}\n    password_bcrypt: \"$2b$04$G1zE/xiQeRXdPalTbG/Quu55uU6n5a9ICljrYbTpceT/qklM.0yay\"\ndata_dir: data\n"
-        ),
+        "server:\n  bind: \"127.0.0.1:0\"\n  password_bcrypt: \"$2b$04$G1zE/xiQeRXdPalTbG/Quu55uU6n5a9ICljrYbTpceT/qklM.0yay\"\ndata_dir: data\n",
     )
     .unwrap();
     let (addr, _) = start_server(&config_path, Registry::new()).await;

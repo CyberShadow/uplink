@@ -164,7 +164,7 @@ pub struct ServerConfig {
     /// TLS, or on loopback.
     #[serde(default)]
     pub tls: Option<TlsConfig>,
-    pub basic_auth: BasicAuthConfig,
+    pub password_bcrypt: String,
 }
 
 fn default_bind() -> String {
@@ -176,13 +176,6 @@ fn default_bind() -> String {
 pub struct TlsConfig {
     pub cert: PathBuf,
     pub key: PathBuf,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BasicAuthConfig {
-    pub user: String,
-    pub password_bcrypt: String,
 }
 
 /// Account configuration — tagged by `kind`.
@@ -812,7 +805,7 @@ impl Config {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigSection {
     Tls,
-    BasicAuth,
+    Password,
     Accounts,
     /// Restart required per SPEC §3.3.
     Bind,
@@ -845,8 +838,8 @@ pub fn diff_config_sections(old: &Config, new: &Config) -> Vec<ConfigSection> {
     if old.server.tls != new.server.tls {
         changed.push(ConfigSection::Tls);
     }
-    if old.server.basic_auth != new.server.basic_auth {
-        changed.push(ConfigSection::BasicAuth);
+    if old.server.password_bcrypt != new.server.password_bcrypt {
+        changed.push(ConfigSection::Password);
     }
     // Configured together, as home lists them.
     if old.home != new.home || old.notifications != new.notifications {
@@ -1077,7 +1070,7 @@ mod tests {
             std::fs::write(
                 &path,
                 format!(
-                    "server: {{ bind: \"127.0.0.1:1\", basic_auth: {{ user: a, password_bcrypt: x }} }}\n\
+                    "server: {{ bind: \"127.0.0.1:1\", password_bcrypt: x }}\n\
                      data_dir: data\ncalendar:\n  time_zones: {zones}\n"
                 ),
             )
@@ -1108,9 +1101,7 @@ server:
   tls:
     cert: /etc/uplink/cert.pem
     key:  /etc/uplink/key.pem
-  basic_auth:
-    user: alice
-    password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 
 data_dir: /var/lib/uplink
 
@@ -1229,16 +1220,13 @@ server:
   tls:
     cert: "/tmp/cert.pem"
     key: "/tmp/key.pem"
-  basic_auth:
-    user: alice
-    password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 data_dir: /tmp/uplink
 "#;
         let mut f = tempfile::NamedTempFile::new().unwrap();
         f.write_all(yaml.as_bytes()).unwrap();
         let cfg = Config::load(f.path()).unwrap();
         assert_eq!(cfg.server.bind, "127.0.0.1:8443");
-        assert_eq!(cfg.server.basic_auth.user, "alice");
         assert!(cfg.accounts.is_empty());
         assert_eq!(cfg.data_dir, PathBuf::from("/tmp/uplink"));
     }
@@ -1250,9 +1238,7 @@ server:
   tls:
     cert: "/tmp/cert.pem"
     key: "/tmp/key.pem"
-  basic_auth:
-    user: alice
-    password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 data_dir: /tmp/uplink
 "#;
         let mut f = tempfile::NamedTempFile::new().unwrap();
@@ -1265,14 +1251,28 @@ data_dir: /tmp/uplink
     fn tls_is_optional() {
         let yaml = r#"
 server:
-  basic_auth:
-    user: alice
-    password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 data_dir: /tmp/uplink
 "#;
         let mut f = tempfile::NamedTempFile::new().unwrap();
         f.write_all(yaml.as_bytes()).unwrap();
         assert_eq!(Config::load(f.path()).unwrap().server.tls, None);
+    }
+
+    #[test]
+    fn the_password_is_a_key_of_the_server() {
+        let load = |server: &str| {
+            let mut f = tempfile::NamedTempFile::new().unwrap();
+            write!(f, "server: {server}\ndata_dir: /tmp/uplink\n").unwrap();
+            Config::load(f.path())
+        };
+        let config = load("{ password_bcrypt: x }").unwrap();
+        assert_eq!(config.server.password_bcrypt, "x");
+        let err = load("{ basic_auth: { user: a, password_bcrypt: x } }").unwrap_err();
+        assert!(
+            format!("{err:#}").contains("unknown field `basic_auth`"),
+            "{err:#}"
+        );
     }
 
     #[test]
@@ -1290,7 +1290,7 @@ data_dir: /tmp/uplink
             std::fs::write(
                 &path,
                 format!(
-                    "server: {{ basic_auth: {{ user: a, password_bcrypt: x }} }}\n\
+                    "server: {{ password_bcrypt: x }}\n\
                      data_dir: data\naccounts:\n  - id: mail\n    kind: jmap\n    \
                      session_url: https://mail.example.org/.well-known/jmap\n{account}"
                 ),
@@ -1356,9 +1356,7 @@ data_dir: /tmp/uplink
     fn imap_accounts_say_how_to_reach_and_sign_in() {
         let yaml = r#"
 server:
-  basic_auth:
-    user: alice
-    password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 data_dir: /tmp/uplink
 accounts:
   - id: mail
@@ -1401,9 +1399,7 @@ accounts:
     fn pop3_accounts_leave_mail_on_the_server_unless_told() {
         let yaml = r#"
 server:
-  basic_auth:
-    user: alice
-    password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 data_dir: /tmp/uplink
 accounts:
   - id: old
@@ -1442,9 +1438,7 @@ accounts:
     fn jmap_accounts_name_their_session_over_https() {
         let yaml = r#"
 server:
-  basic_auth:
-    user: alice
-    password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 data_dir: /tmp/uplink
 accounts:
   - id: home
@@ -1484,9 +1478,7 @@ server:
   tls:
     cert: /tmp/cert.pem
     key: /tmp/key.pem
-  basic_auth:
-    user: alice
-    password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 data_dir: /tmp/uplink
 accounts:
   - id: bad
@@ -1510,9 +1502,7 @@ server:
   tls:
     cert: /tmp/cert.pem
     key: /tmp/key.pem
-  basic_auth:
-    user: alice
-    password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 data_dir: /tmp/uplink
 accounts:
   - id: alice-gmail
@@ -1529,9 +1519,7 @@ accounts:
     #[test]
     fn home_buckets_are_checked() {
         let load = |home: &str| {
-            let yaml = format!(
-                "server:\n  basic_auth:\n    user: a\n    password_bcrypt: x\ndata_dir: /tmp/uplink\n{home}"
-            );
+            let yaml = format!("server:\n  password_bcrypt: x\ndata_dir: /tmp/uplink\n{home}");
             let mut f = tempfile::NamedTempFile::new().unwrap();
             f.write_all(yaml.as_bytes()).unwrap();
             Config::load(f.path())
@@ -1581,9 +1569,7 @@ server:
   tls:
     cert: /tmp/cert.pem
     key: /tmp/key.pem
-  basic_auth:
-    user: alice
-    password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
   unknown_top_level_key: oops
 data_dir: /tmp/uplink
 "#;
@@ -1602,10 +1588,7 @@ data_dir: /tmp/uplink
                     cert: "/tmp/cert.pem".into(),
                     key: "/tmp/key.pem".into(),
                 }),
-                basic_auth: BasicAuthConfig {
-                    user: "alice".into(),
-                    password_bcrypt: "hash".into(),
-                },
+                password_bcrypt: "hash".into(),
             },
             data_dir: PathBuf::from("/tmp/uplink"),
             send_delay_secs: 10,
@@ -1667,13 +1650,13 @@ data_dir: /tmp/uplink
     }
 
     #[test]
-    fn diff_detects_basic_auth_change() {
+    fn diff_detects_password_change() {
         let old = base_config();
         let mut new = old.clone();
-        new.server.basic_auth.password_bcrypt = "newhash".into();
+        new.server.password_bcrypt = "newhash".into();
         assert_eq!(
             diff_config_sections(&old, &new),
-            vec![ConfigSection::BasicAuth]
+            vec![ConfigSection::Password]
         );
     }
 
@@ -1715,7 +1698,7 @@ data_dir: /tmp/uplink
 
     fn write_minimal_config(path: &Path, cert: &str, key: &str, bind: &str) {
         let yaml = format!(
-            "server:\n  bind: \"{bind}\"\n  tls:\n    cert: \"{cert}\"\n    key: \"{key}\"\n  basic_auth:\n    user: alice\n    password_bcrypt: \"$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"\ndata_dir: /tmp/uplink\n"
+            "server:\n  bind: \"{bind}\"\n  tls:\n    cert: \"{cert}\"\n    key: \"{key}\"\n  password_bcrypt: \"$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"\ndata_dir: /tmp/uplink\n"
         );
         std::fs::write(path, yaml).unwrap();
     }
@@ -1751,7 +1734,7 @@ data_dir: /tmp/uplink
     }
 
     #[tokio::test]
-    async fn watcher_emits_basic_auth_on_config_change() {
+    async fn watcher_emits_password_on_config_change() {
         let dir = tempfile::tempdir().unwrap();
         let cert_path = dir.path().join("cert.pem");
         let key_path = dir.path().join("key.pem");
@@ -1770,9 +1753,9 @@ data_dir: /tmp/uplink
         let _watcher = Watcher::new(cfg_path.clone(), tx).unwrap();
 
         // Rewrite the config with a changed password_bcrypt, keeping bind
-        // the same so only BasicAuth shows up in the diff.
+        // the same so only Password shows up in the diff.
         let new_yaml = format!(
-            "server:\n  bind: \"127.0.0.1:8443\"\n  tls:\n    cert: \"{}\"\n    key: \"{}\"\n  basic_auth:\n    user: alice\n    password_bcrypt: \"NEWHASH\"\ndata_dir: /tmp/uplink\n",
+            "server:\n  bind: \"127.0.0.1:8443\"\n  tls:\n    cert: \"{}\"\n    key: \"{}\"\n  password_bcrypt: \"NEWHASH\"\ndata_dir: /tmp/uplink\n",
             cert_path.display(),
             key_path.display()
         );
@@ -1783,7 +1766,7 @@ data_dir: /tmp/uplink
             .expect("timed out waiting for ConfigChanged")
             .expect("channel error");
 
-        assert_eq!(event.section, ConfigSection::BasicAuth);
+        assert_eq!(event.section, ConfigSection::Password);
     }
 
     #[tokio::test]
@@ -1845,7 +1828,7 @@ data_dir: /tmp/uplink
         // Add an account to the config, keeping bind the same so only
         // Accounts shows up in the diff.
         let new_yaml = format!(
-            "server:\n  bind: \"127.0.0.1:8443\"\n  tls:\n    cert: \"{cert}\"\n    key: \"{key}\"\n  basic_auth:\n    user: alice\n    password_bcrypt: \"$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"\ndata_dir: /tmp/uplink\naccounts:\n  - id: mx\n    kind: matrix\n    homeserver: \"https://matrix.example.org\"\n    mxid: \"@alice:example.org\"\n",
+            "server:\n  bind: \"127.0.0.1:8443\"\n  tls:\n    cert: \"{cert}\"\n    key: \"{key}\"\n  password_bcrypt: \"$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"\ndata_dir: /tmp/uplink\naccounts:\n  - id: mx\n    kind: matrix\n    homeserver: \"https://matrix.example.org\"\n    mxid: \"@alice:example.org\"\n",
             cert = cert_path.display(),
             key = key_path.display()
         );

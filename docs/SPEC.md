@@ -219,7 +219,7 @@ whether to take effect immediately, lazily, or require restart.
 ### 3.2 Annotated example
 
 `uplink init` writes `examples/uplink.yaml` (the reference, with every
-account kind commented in it) with the user and password it asks for,
+account kind commented in it) with the password it asks for,
 and makes the data directory with the master key. Only what cannot be
 derived is configured: paths under the data directory are fixed (§4.1),
 and Microsoft 365's sign-in is Entra ID's and Graph's unless set. Relative
@@ -233,11 +233,9 @@ server:
   tls:
     cert: /etc/uplink/cert.pem    # PEM, full chain
     key:  /etc/uplink/key.pem     # PEM, encrypted is rejected
-  basic_auth:
-    user: alice
-    # bcrypt hash with cost ≥10 (`uplink hash-password`). uplink rejects
-    # plaintext.
-    password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  # bcrypt hash with cost ≥10 (`uplink hash-password`) of the web UI's
+  # password. uplink rejects plaintext.
+  password_bcrypt: "$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 
 # Everything uplink keeps (§4.1), including the master key and tokens.
 data_dir: /var/lib/uplink
@@ -381,7 +379,7 @@ before these were derived) is reported rather than ignored.
 | Section change | Action |
 |---|---|
 | `server.tls.cert` / `key` | Reload PEMs, swap `Arc<rustls::ServerConfig>`. No connection drops. Adding or removing `tls` needs a restart. |
-| `server.basic_auth` | Update in-memory hash. New requests authenticate against new hash. |
+| `server.password_bcrypt` | Update in-memory hash. New requests authenticate against new hash. |
 | `accounts[].oauth.*` | Re-issue refresh token if file changed; restart that account's sync task. |
 | `accounts[]` add/remove | Spawn / shut down sync task. Push `AccountListChanged` to clients. |
 
@@ -5149,9 +5147,10 @@ the server does not notify (the Android app, ROADMAP, would).
 HTTP Basic Auth on every route (`/`, `/api/*`, `/ws`), but the app's
 icons (`logo.svg`, `logo-*.png`, `apple-touch-icon.png`): the browser
 fetches a notification's icon (§12.16) apart from the page, without the
-credentials. They are the repository's, and tell nothing. The bcrypt hash
-lives in `server.basic_auth.password_bcrypt`. The middleware uses
-`subtle` crate for constant-time compare and `bcrypt` for verification.
+credentials. They are the repository's, and tell nothing. Only a password
+is configured, its bcrypt hash in `server.password_bcrypt`: any user name
+is accepted. The middleware uses `bcrypt` for verification and the
+`subtle` crate for constant-time compare.
 bcrypt takes about 200 ms by design, and the browser sends the password
 with every request: it is checked by bcrypt once (on a blocking thread),
 then by its SHA-256 digest, remembered with the configured hash it was

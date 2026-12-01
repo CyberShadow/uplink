@@ -32,12 +32,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Write a configuration to start from (at `--config`), asking for the
-    /// web UI's user and password, and make its data directory.
+    /// web UI's password, and make its data directory.
     Init,
     /// Run the server.
     Serve,
     /// Print the bcrypt hash of a password read from standard input, for
-    /// `server.basic_auth.password_bcrypt`.
+    /// `server.password_bcrypt`.
     HashPassword,
     /// Set the password an IMAP, POP3 or JMAP account signs in to its servers with,
     /// sealing it in the data directory; read from the terminal, or from
@@ -190,8 +190,8 @@ async fn matrix_pair(config_path: &std::path::Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Answers typed at a terminal (secrets without echo), or else read from
-/// standard input a line each, for scripts.
+/// Secrets typed at a terminal, without echo, or else read from standard
+/// input a line each, for scripts.
 struct Prompt(Option<std::io::Lines<std::io::StdinLock<'static>>>);
 
 impl Prompt {
@@ -208,20 +208,6 @@ impl Prompt {
         }
     }
 
-    fn line(&mut self, prompt: &str) -> Result<String> {
-        match &mut self.0 {
-            None => {
-                use std::io::Write;
-                print!("{prompt}");
-                std::io::stdout().flush()?;
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line)?;
-                Ok(line.trim_end_matches(['\r', '\n']).to_owned())
-            }
-            Some(_) => self.piped(prompt),
-        }
-    }
-
     fn piped(&mut self, prompt: &str) -> Result<String> {
         let lines = self.0.as_mut().expect("piped");
         Ok(lines
@@ -231,21 +217,20 @@ impl Prompt {
 }
 
 /// The configuration `uplink init` writes: the example's, with the web
-/// UI's user and password hash.
-fn initial_config(user: &str, password_bcrypt: &str) -> String {
+/// UI's password hash.
+fn initial_config(password_bcrypt: &str) -> String {
     let template = include_str!("../../../examples/uplink.yaml");
     let quoted = |s: &str| serde_json::to_string(s).expect("serializes");
     [
-        ("    user: alice\n", format!("    user: {}\n", quoted(user))),
         (
-            "    # bcrypt hash of \"uplink\": a well-known password, for trying uplink on\n\
-             \x20   # loopback only. `uplink init` writes your own instead; make one by\n\
-             \x20   # hand with: uplink hash-password\n",
-            "    # bcrypt hash of the password. Make another with: uplink hash-password\n".into(),
+            "  # bcrypt hash of \"uplink\": a well-known password, for trying uplink on\n\
+             \x20 # loopback only. `uplink init` writes your own instead; make one by\n\
+             \x20 # hand with: uplink hash-password\n",
+            "  # bcrypt hash of the password. Make another with: uplink hash-password\n".into(),
         ),
         (
-            "    password_bcrypt: \"$2b$12$Z5QelJuvdiqVHbPGIlx/d.zNmaHFLs5vXr41y3ucCcBkndL6tErju\"\n",
-            format!("    password_bcrypt: {}\n", quoted(password_bcrypt)),
+            "  password_bcrypt: \"$2b$12$Z5QelJuvdiqVHbPGIlx/d.zNmaHFLs5vXr41y3ucCcBkndL6tErju\"\n",
+            format!("  password_bcrypt: {}\n", quoted(password_bcrypt)),
         ),
     ]
     .into_iter()
@@ -265,23 +250,14 @@ fn init(config_path: &std::path::Path) -> Result<()> {
         config_path.display()
     );
     let mut prompt = Prompt::new();
-    let default_user = std::env::var("USER").unwrap_or_default();
-    let user = match prompt.line(&format!("User name for the web UI [{default_user}]: "))? {
-        user if user.is_empty() => default_user,
-        user => user,
-    };
-    anyhow::ensure!(!user.is_empty(), "no user name");
-    let password = prompt.secret("Password: ")?;
+    let password = prompt.secret("Password for the web UI: ")?;
     anyhow::ensure!(!password.is_empty(), "no password");
     anyhow::ensure!(
         prompt.secret("The password again: ")? == password,
         "the passwords differ"
     );
-    std::fs::write(
-        config_path,
-        initial_config(&user, &bcrypt::hash(&password, 12)?),
-    )
-    .with_context(|| format!("writing {}", config_path.display()))?;
+    std::fs::write(config_path, initial_config(&bcrypt::hash(&password, 12)?))
+        .with_context(|| format!("writing {}", config_path.display()))?;
     let config = Config::load(config_path)?;
     MasterKey::open(&config.master_key_file())?;
     println!(
@@ -372,15 +348,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_initial_config_has_the_user_and_password() {
+    fn the_initial_config_has_the_password() {
         let dir = std::env::temp_dir().join(format!("uplink-init-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("uplink.yaml");
         let hash = bcrypt::hash("secret", 4).unwrap();
-        std::fs::write(&path, initial_config("o'neil \"x\"", &hash)).unwrap();
+        std::fs::write(&path, initial_config(&hash)).unwrap();
         let config = Config::load(&path).unwrap();
-        assert_eq!(config.server.basic_auth.user, "o'neil \"x\"");
-        assert!(bcrypt::verify("secret", &config.server.basic_auth.password_bcrypt).unwrap());
+        assert!(bcrypt::verify("secret", &config.server.password_bcrypt).unwrap());
         assert_eq!(config.server.tls, None);
         std::fs::remove_dir_all(dir).unwrap();
     }

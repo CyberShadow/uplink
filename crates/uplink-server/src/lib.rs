@@ -28,9 +28,7 @@ use tokio_rustls::TlsAcceptor;
 use tower::Service;
 use tracing::info;
 use uplink_calendar::service::Calendar;
-use uplink_config::{
-    AccountConfig, BasicAuthConfig, Config, ConfigChanged, ConfigSection, Watcher,
-};
+use uplink_config::{AccountConfig, Config, ConfigChanged, ConfigSection, Watcher};
 use uplink_email::{gmail, imap, jmap, m365, pop3, query::ConfiguredAccount, service::Mail};
 use uplink_matrix::{room_view::RoomsView, service::Matrix};
 use uplink_protocol::{
@@ -78,7 +76,7 @@ struct AppState {
 /// configured password voids.
 #[derive(Clone)]
 struct Gate {
-    config: Arc<ArcSwap<BasicAuthConfig>>,
+    password_bcrypt: Arc<ArcSwap<String>>,
     accepted: Arc<Mutex<Option<Accepted>>>,
 }
 
@@ -89,27 +87,24 @@ struct Accepted {
 }
 
 impl Gate {
-    fn new(config: Arc<ArcSwap<BasicAuthConfig>>) -> Gate {
+    fn new(password_bcrypt: Arc<ArcSwap<String>>) -> Gate {
         Gate {
-            config,
+            password_bcrypt,
             accepted: Arc::new(Mutex::new(None)),
         }
     }
 
-    async fn admits(&self, user: &str, password: &str) -> bool {
-        let config = self.config.load_full();
-        if subtle::ConstantTimeEq::ct_eq(user.as_bytes(), config.user.as_bytes()).unwrap_u8() != 1 {
-            return false;
-        }
+    async fn admits(&self, password: &str) -> bool {
+        let configured = self.password_bcrypt.load_full();
         let digest: [u8; 32] = sha2::Sha256::digest(password.as_bytes()).into();
         let known = self.accepted.lock().unwrap().as_ref().is_some_and(|a| {
-            a.password_bcrypt == config.password_bcrypt
+            a.password_bcrypt == *configured
                 && bool::from(subtle::ConstantTimeEq::ct_eq(&a.digest[..], &digest[..]))
         });
         if known {
             return true;
         }
-        let (password, hash) = (password.to_owned(), config.password_bcrypt.clone());
+        let (password, hash) = (password.to_owned(), String::clone(&configured));
         // Off the async threads, which it would hold up.
         let verified = tokio::task::spawn_blocking(move || bcrypt::verify(password, &hash))
             .await
@@ -118,7 +113,7 @@ impl Gate {
             return false;
         }
         *self.accepted.lock().unwrap() = Some(Accepted {
-            password_bcrypt: config.password_bcrypt.clone(),
+            password_bcrypt: String::clone(&configured),
             digest,
         });
         true
@@ -357,11 +352,10 @@ pub async fn serve_with_listener(
         .transpose()?
         .map(|tls| Arc::new(ArcSwap::from(tls)));
 
-    let basic_auth: Arc<ArcSwap<BasicAuthConfig>> =
-        Arc::new(ArcSwap::from(Arc::new(config.server.basic_auth.clone())));
+    let password_bcrypt = Arc::new(ArcSwap::from_pointee(config.server.password_bcrypt.clone()));
 
     let state = AppState {
-        gate: Gate::new(basic_auth.clone()),
+        gate: Gate::new(password_bcrypt.clone()),
         services,
         remote_images: RemoteImages::new(remote_image::public),
     };
@@ -380,7 +374,7 @@ pub async fn serve_with_listener(
         rx,
         config_path,
         tls_holder.clone(),
-        basic_auth.clone(),
+        password_bcrypt.clone(),
         state.services.clone(),
         state.remote_images.clone(),
     ));
@@ -446,7 +440,7 @@ async fn config_reload_task(
     mut rx: tokio::sync::broadcast::Receiver<ConfigChanged>,
     config_path: PathBuf,
     tls_holder: Option<Arc<ArcSwap<ServerConfig>>>,
-    basic_auth: Arc<ArcSwap<BasicAuthConfig>>,
+    password_bcrypt: Arc<ArcSwap<String>>,
     services: Services,
     remote_images: RemoteImages,
 ) {
@@ -457,7 +451,7 @@ async fn config_reload_task(
                     event,
                     &config_path,
                     tls_holder.as_ref(),
-                    &basic_auth,
+                    &password_bcrypt,
                     &services,
                     &remote_images,
                 )
@@ -475,7 +469,7 @@ async fn handle_config_changed(
     event: ConfigChanged,
     config_path: &Path,
     tls_holder: Option<&Arc<ArcSwap<ServerConfig>>>,
-    basic_auth: &Arc<ArcSwap<BasicAuthConfig>>,
+    password_bcrypt: &Arc<ArcSwap<String>>,
     services: &Services,
     remote_images: &RemoteImages,
 ) {
@@ -517,13 +511,13 @@ async fn handle_config_changed(
                 tracing::error!("config: could not read config for tls reload: {e:#}");
             }
         },
-        ConfigSection::BasicAuth => match Config::load(config_path) {
+        ConfigSection::Password => match Config::load(config_path) {
             Ok(cfg) => {
-                basic_auth.store(Arc::new(cfg.server.basic_auth));
-                info!("config: basic_auth reloaded");
+                password_bcrypt.store(Arc::new(cfg.server.password_bcrypt));
+                info!("config: password reloaded");
             }
             Err(e) => {
-                tracing::error!("config: basic_auth reload failed, keeping old config: {e:#}");
+                tracing::error!("config: password reload failed, keeping old config: {e:#}");
             }
         },
         ConfigSection::Home => match Config::load(config_path) {
@@ -1585,11 +1579,12 @@ async fn basic_auth_middleware(
     let Ok(decoded) = String::from_utf8(decoded_bytes) else {
         return unauthorized();
     };
-    let Some((username, password)) = decoded.split_once(':') else {
+    // Any user name will do: only the password is configured.
+    let Some((_, password)) = decoded.split_once(':') else {
         return unauthorized();
     };
 
-    if state.gate.admits(username, password).await {
+    if state.gate.admits(password).await {
         next.run(req).await
     } else {
         unauthorized()
@@ -1645,7 +1640,6 @@ mod tests {
 
     // password = "testpass", cost = 4 (min cost for fast tests)
     const TEST_BCRYPT: &str = "$2b$04$G1zE/xiQeRXdPalTbG/Quu55uU6n5a9ICljrYbTpceT/qklM.0yay";
-    const TEST_USER: &str = "testuser";
     const TEST_PASS: &str = "testpass";
 
     /// These tests don't touch the database; they share one.
@@ -1689,10 +1683,7 @@ mod tests {
 
     fn test_state() -> AppState {
         AppState {
-            gate: Gate::new(Arc::new(ArcSwap::from(Arc::new(BasicAuthConfig {
-                user: TEST_USER.to_string(),
-                password_bcrypt: TEST_BCRYPT.to_string(),
-            })))),
+            gate: Gate::new(Arc::new(ArcSwap::from_pointee(TEST_BCRYPT.to_string()))),
             services: SERVICES.1.clone(),
             remote_images: RemoteImages::new(remote_image::public),
         }
@@ -1702,22 +1693,37 @@ mod tests {
         format!("Basic {}", BASE64.encode(format!("{}:{}", user, pass)))
     }
 
+    #[tokio::test]
+    async fn any_user_name_with_the_password_is_admitted() {
+        let app = build_app(test_state());
+        for (user, password, status) in [
+            ("alice", TEST_PASS, StatusCode::OK),
+            ("", TEST_PASS, StatusCode::OK),
+            ("alice", "wrong", StatusCode::UNAUTHORIZED),
+        ] {
+            let request = Request::builder()
+                .uri("/")
+                .header(header::AUTHORIZATION, basic_auth_header(user, password))
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), status, "{user:?} {password:?}");
+        }
+    }
+
     /// A password accepted once is remembered, until the configured one
     /// changes: then it is checked against the new one.
     #[tokio::test]
     async fn a_changed_password_voids_the_one_accepted() {
         let state = test_state();
         let gate = &state.gate;
-        assert!(gate.admits(TEST_USER, TEST_PASS).await);
-        assert!(gate.admits(TEST_USER, TEST_PASS).await);
-        assert!(!gate.admits(TEST_USER, "wrong").await);
-        assert!(!gate.admits("mallory", TEST_PASS).await);
-        gate.config.store(Arc::new(BasicAuthConfig {
-            user: TEST_USER.into(),
-            password_bcrypt: bcrypt::hash("new", 4).unwrap(),
-        }));
-        assert!(!gate.admits(TEST_USER, TEST_PASS).await);
-        assert!(gate.admits(TEST_USER, "new").await);
+        assert!(gate.admits(TEST_PASS).await);
+        assert!(gate.admits(TEST_PASS).await);
+        assert!(!gate.admits("wrong").await);
+        gate.password_bcrypt
+            .store(Arc::new(bcrypt::hash("new", 4).unwrap()));
+        assert!(!gate.admits(TEST_PASS).await);
+        assert!(gate.admits("new").await);
     }
 
     #[tokio::test]
@@ -1779,10 +1785,7 @@ mod tests {
                 .method(method)
                 .uri(uri)
                 .header(header::HOST, "uplink.example")
-                .header(
-                    header::AUTHORIZATION,
-                    basic_auth_header(TEST_USER, TEST_PASS),
-                );
+                .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS));
             for header in headers.split_whitespace() {
                 let (name, value) = header.split_once('=').unwrap();
                 request = request.header(name, value);
@@ -1883,10 +1886,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .uri(uri)
-                        .header(
-                            header::AUTHORIZATION,
-                            basic_auth_header(TEST_USER, TEST_PASS),
-                        )
+                        .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -1916,10 +1916,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .uri(uri)
-                        .header(
-                            header::AUTHORIZATION,
-                            basic_auth_header(TEST_USER, TEST_PASS),
-                        )
+                        .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -1943,10 +1940,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/")
-                    .header(
-                        header::AUTHORIZATION,
-                        basic_auth_header(TEST_USER, TEST_PASS),
-                    )
+                    .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1960,10 +1954,8 @@ mod tests {
         let get = |auth: bool| {
             let mut request = Request::builder().uri("/api/entries/7/raw");
             if auth {
-                request = request.header(
-                    header::AUTHORIZATION,
-                    basic_auth_header(TEST_USER, TEST_PASS),
-                );
+                request =
+                    request.header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS));
             }
             build_app(test_state()).oneshot(request.body(Body::empty()).unwrap())
         };
@@ -1976,10 +1968,8 @@ mod tests {
         let get = |auth: bool| {
             let mut request = Request::builder().uri("/api/messages/7/attachments/0");
             if auth {
-                request = request.header(
-                    header::AUTHORIZATION,
-                    basic_auth_header(TEST_USER, TEST_PASS),
-                );
+                request =
+                    request.header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS));
             }
             build_app(test_state()).oneshot(request.body(Body::empty()).unwrap())
         };
@@ -1990,10 +1980,7 @@ mod tests {
                 Request::builder()
                     .method("POST")
                     .uri("/api/messages/7/attachments/0/blob")
-                    .header(
-                        header::AUTHORIZATION,
-                        basic_auth_header(TEST_USER, TEST_PASS),
-                    )
+                    .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -2009,10 +1996,7 @@ mod tests {
                 Request::builder()
                     .method("POST")
                     .uri("/api/blobs")
-                    .header(
-                        header::AUTHORIZATION,
-                        basic_auth_header(TEST_USER, TEST_PASS),
-                    )
+                    .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
                     .body(Body::from(body))
                     .unwrap(),
             )
@@ -2062,10 +2046,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri(&asset_path)
-                    .header(
-                        header::AUTHORIZATION,
-                        basic_auth_header(TEST_USER, TEST_PASS),
-                    )
+                    .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -2093,10 +2074,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri(path)
-                    .header(
-                        header::AUTHORIZATION,
-                        basic_auth_header(TEST_USER, TEST_PASS),
-                    )
+                    .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -2120,22 +2098,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn basic_auth_hot_reload() {
-        // Verify that swapping the ArcSwap<BasicAuthConfig> takes effect
+    async fn password_hot_reload() {
+        // Verify that swapping the configured hash takes effect
         // immediately on the next request.
         let state = test_state();
         let app = build_app(state.clone());
 
-        // Old credentials accepted.
+        // Old password accepted.
         let r = app
             .clone()
             .oneshot(
                 Request::builder()
                     .uri("/")
-                    .header(
-                        header::AUTHORIZATION,
-                        basic_auth_header(TEST_USER, TEST_PASS),
-                    )
+                    .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -2143,25 +2118,18 @@ mod tests {
             .unwrap();
         assert_eq!(r.status(), StatusCode::OK);
 
-        // Swap to new credentials.
-        const NEW_USER: &str = "bob";
+        // Swap to a new password.
         const NEW_PASS: &str = "newpass";
         let new_bcrypt = bcrypt::hash(NEW_PASS, 4).unwrap();
-        state.gate.config.store(Arc::new(BasicAuthConfig {
-            user: NEW_USER.into(),
-            password_bcrypt: new_bcrypt,
-        }));
+        state.gate.password_bcrypt.store(Arc::new(new_bcrypt));
 
-        // Old credentials rejected.
+        // Old password rejected.
         let r = app
             .clone()
             .oneshot(
                 Request::builder()
                     .uri("/")
-                    .header(
-                        header::AUTHORIZATION,
-                        basic_auth_header(TEST_USER, TEST_PASS),
-                    )
+                    .header(header::AUTHORIZATION, basic_auth_header("alice", TEST_PASS))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -2169,12 +2137,12 @@ mod tests {
             .unwrap();
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 
-        // New credentials accepted.
+        // New password accepted.
         let r = app
             .oneshot(
                 Request::builder()
                     .uri("/")
-                    .header(header::AUTHORIZATION, basic_auth_header(NEW_USER, NEW_PASS))
+                    .header(header::AUTHORIZATION, basic_auth_header("alice", NEW_PASS))
                     .body(Body::empty())
                     .unwrap(),
             )

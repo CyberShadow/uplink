@@ -128,7 +128,8 @@ pub async fn connect_tls(
 
 // ── server setup helpers ──────────────────────────────────────────────────────
 
-/// Basic-auth credentials accepted by servers configured by [`write_config`].
+/// Basic-auth credentials accepted by servers configured by [`write_config`]
+/// (any user name is).
 pub const USER: &str = "alice";
 pub const PASSWORD: &str = "testpass";
 
@@ -136,7 +137,7 @@ pub const PASSWORD: &str = "testpass";
 /// `data` directory next to the config file.
 pub fn write_config(config_path: &Path, cert_path: &Path, key_path: &Path) {
     let yaml = format!(
-        "server:\n  bind: \"127.0.0.1:0\"\n  tls:\n    cert: {cert}\n    key: {key}\n  basic_auth:\n    user: {USER}\n    password_bcrypt: \"$2b$04$G1zE/xiQeRXdPalTbG/Quu55uU6n5a9ICljrYbTpceT/qklM.0yay\"\ndata_dir: {data}\n",
+        "server:\n  bind: \"127.0.0.1:0\"\n  tls:\n    cert: {cert}\n    key: {key}\n  password_bcrypt: \"$2b$04$G1zE/xiQeRXdPalTbG/Quu55uU6n5a9ICljrYbTpceT/qklM.0yay\"\ndata_dir: {data}\n",
         cert = cert_path.display(),
         key = key_path.display(),
         data = config_path.parent().unwrap().join("data").display(),
