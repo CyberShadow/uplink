@@ -146,8 +146,8 @@ function nav(action: Action, key: string, label: string, help: string): Binding 
 export const KEYMAP: Binding[] = [
   { action: 'next', keys: ['j'], label: 'j', help: 'Next conversation (in a room: the newer message; in the calendar: the next day, week or agenda)', repeats: true },
   { action: 'previous', keys: ['k'], label: 'k', help: 'Previous conversation (in a room: the older message; in the calendar: the previous day, week or agenda)', repeats: true },
-  { action: 'lineDown', keys: ['ArrowDown'], label: '↓', help: 'Down a line, as j (in a list)', repeats: true },
-  { action: 'lineUp', keys: ['ArrowUp'], label: '↑', help: 'Up a line, as k (in a list)', repeats: true },
+  { action: 'lineDown', keys: ['ArrowDown'], label: '↓', help: 'Down a line, as j (in a list; in a room, from the latest message, or from none, on to the box)', repeats: true },
+  { action: 'lineUp', keys: ['ArrowUp'], label: '↑', help: "Up a line, as k (in a list; from the start of a room's box, to the latest message)", repeats: true },
   { action: 'pageUp', keys: ['PageUp'], label: 'PgUp', help: "Scroll up a page (in a room, its box's too)", repeats: true },
   { action: 'pageDown', keys: ['PageDown'], label: 'PgDn', help: "Scroll down a page (in a room, its box's too)", repeats: true },
   { action: 'jumpToUnread', keys: ['Shift+PageUp'], label: 'Shift+PgUp', help: 'Jump to the first unread message (in a room)' },

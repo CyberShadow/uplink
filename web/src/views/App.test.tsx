@@ -1905,6 +1905,21 @@ describe('matrix', () => {
     expect(document.activeElement).toBe(lineOf(theirs))
     await user.keyboard('{ArrowDown}')
     expect(document.activeElement).toBe(lineOf(mine))
+    // But for j, down from the latest goes on to the box below; up, from
+    // its start, back to the latest.
+    await user.keyboard('j')
+    expect(document.activeElement).toBe(lineOf(mine))
+    await user.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(box)
+    await user.keyboard('hi{ArrowLeft}{ArrowUp}')
+    expect(document.activeElement).toBe(box)
+    await user.keyboard('{ArrowLeft}{ArrowUp}')
+    expect(document.activeElement).toBe(lineOf(mine))
+    // From no line, down is to the box too; up, to the latest.
+    await user.keyboard('{Escape}{ArrowDown}')
+    expect(document.activeElement).toBe(box)
+    await user.keyboard('{Control>}a{/Control}{Backspace}{Escape}{ArrowUp}')
+    expect(document.activeElement).toBe(lineOf(mine))
 
     // e edits one's own; r replies, both in the box, the line shown; Esc
     // cancels either, back on the line.
@@ -2034,6 +2049,11 @@ describe('matrix', () => {
     await user.keyboard('{ArrowRight}{Home}')
     expect(document.activeElement).toBe(threadLine('Plans'))
     await user.keyboard('{End}')
+    expect(document.activeElement).toBe(threadLine('lunch then'))
+    // Down from its latest goes to its box; up, back.
+    await user.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Reply in thread' }))
+    await user.keyboard('{ArrowUp}')
     expect(document.activeElement).toBe(threadLine('lunch then'))
     // Enter writes to the thread, from its messages; t, from the room's
     // line too. Esc leaves its box for its messages, at the latest.
@@ -3479,7 +3499,7 @@ describe('room timeline', () => {
     reacted('nope nope')
   })
 
-  it('replies, edits the last message with Up, and deletes', async () => {
+  it('replies, edits the last message by Up and e, and deletes', async () => {
     server.addMatrixAccount()
     const room = server.addRoom('Lounge')
     const question = server.receive(room.id, { body: 'Lunch?' })
@@ -3499,7 +3519,7 @@ describe('room timeline', () => {
     })
     await waitFor(() => expect(screen.queryByText(/^Replying to/)).toBeNull())
 
-    await user.keyboard('{ArrowUp}')
+    await user.keyboard('{ArrowUp}e')
     // Its text as the server makes it.
     await waitFor(() => expect((box as HTMLTextAreaElement).value).toBe('Sure'))
     await user.keyboard(' thing{Enter}')
@@ -3538,7 +3558,7 @@ describe('room timeline', () => {
     await within(timeline()).findByText('Sure')
     const box = screen.getByRole('textbox', { name: 'Message Lounge' }) as HTMLTextAreaElement
     await user.click(box)
-    await user.keyboard('{ArrowUp}')
+    await user.keyboard('{ArrowUp}e')
     await waitFor(() => expect(box.value).toBe('/html <ul><li><p>Sure</p></li></ul>'))
     // Not a command that is no message.
     const sent = () => server.requests.filter((r) => r.type === 'send_matrix_message')

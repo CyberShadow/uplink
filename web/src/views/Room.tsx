@@ -239,7 +239,7 @@ function Timeline(props: { room: Room; panel: Panel; at: RoomEventId | null; fir
   const listed = useRef<HTMLOListElement>(null)
   useInitialTimelinePosition(listed)
   // From no line (those of a list have its own), to the latest.
-  const toLatest = () => moveLine(listed.current!, -1)
+  const toLatest = () => moveLine(listed.current!, 'last')
   const toEarliest = () => lineOf(listed.current!)?.focus()
   const focusLine = (event: RoomEventId) => lineOf(listed.current!, event)?.focus()
   // Back to where the focus was in it; else, beside a thread, to its
@@ -262,6 +262,8 @@ function Timeline(props: { room: Room; panel: Panel; at: RoomEventId | null; fir
     label: () => setTagging(true),
     info: toggleInfo,
     ...lines(toLatest, toLatest),
+    // But down, to the box below.
+    lineDown: write,
     first: toEarliest,
     last: toLatest,
     ...scrolling,
@@ -412,6 +414,7 @@ function Timeline(props: { room: Room; panel: Panel; at: RoomEventId | null; fir
               openMember={openMember}
               target={mode.type === 'new' ? null : mode.event.id}
               closePanel={panel && closePanel}
+              below={write}
             />
           </ol>
         </div>
@@ -428,6 +431,7 @@ function Timeline(props: { room: Room; panel: Panel; at: RoomEventId | null; fir
             scrolling={scrolling}
             focusLine={focusLine}
             back={null}
+            up={toLatest}
           />
         )}
       </section>
@@ -564,6 +568,8 @@ export function Events(props: {
   /** Of the main timeline, closes the panel beside it, if one: what Esc
    * does first, from a line, keeping it. */
   closePanel: (() => void) | null
+  /** Goes to the box below the list: what Down does from its last line. */
+  below: () => void
 }) {
   const { room, me, overlay, act, openThread, details, openMember, closePanel } = props
   const services = useServices()
@@ -598,6 +604,12 @@ export function Events(props: {
         () => moveLine(props.list.current!, 1),
         () => moveLine(props.list.current!, -1),
       ),
+      // Not `j`, which, held, would go on to type in the box.
+      lineDown: () => {
+        const last = [...props.list.current!.querySelectorAll(LINE)].at(-1)
+        if (last?.contains(document.activeElement)) props.below()
+        else moveLine(props.list.current!, 1)
+      },
       reply: () => focused().reply?.(),
       edit: () => focused().edit?.(),
       thread: () => {

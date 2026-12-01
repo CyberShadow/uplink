@@ -4199,8 +4199,13 @@ keyboard over what one came to read, and chat apps leave it to a tap. In the box
 `Shift+Enter` breaks the line and `Esc` leaves it (once a reply or edit
 is cancelled), for the shortcuts, as vim's normal mode; `i`, `Enter`
 and `r` go back to it. Out of the box, `j`/`k` move to a line (from none, to the latest; in a
-thread's list, within it), as the mail list's, and keys act on its
-message, as Slack's do on the one it focuses: `r` replies, `e` edits
+thread's list, within it), as the mail list's, as do `↓`/`↑`, but that
+they go on between the lines and the box below them, as one column:
+`↓` from the latest line, or from none, to the box (not `j`, which,
+held, would go on to type in it), and `↑` from the box's start (on its
+first line, the first `↑` goes there, as the browser's) to the latest
+line; in a thread, its own. Keys act on the
+line's message, as Slack's do on the one it focuses: `r` replies, `e` edits
 one's own, `t` opens its thread or replies in one, at its box; `→`, as
 Slack's, at its first message (the line's own thread; else the panel
 open beside the timeline, whichever it is, where the focus was in it
@@ -4716,8 +4721,9 @@ buttons.
   if Markdown would format it; one beginning with `/` gets another. The
   edit is sent as the box's text says (Markdown, `/plain` or `/html`;
   other commands are refused), an action staying one.
-  Up, in an empty box, edits the account's last message; Escape cancels
-  a reply or edit. `Ctrl+Alt+↑`/`↓`, as Element's, recall into the box
+  `↑` to the latest line and `e` edit the account's last message, if it
+  is the latest (not `↑` alone, as Element's and Slack's, as it would
+  edit one far up the room as readily); Escape cancels a reply or edit. `Ctrl+Alt+↑`/`↓`, as Element's, recall into the box
   what the account sent there (its messages of text among those loaded,
   the latest first, each as the text an edit of it would begin from), to
   send again, changed or not; past the latest, what was being written is

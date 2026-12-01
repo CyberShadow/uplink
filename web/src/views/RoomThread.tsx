@@ -136,6 +136,7 @@ export function ThreadPanel(props: {
             openMember={props.openMember}
             target={mode.type === 'new' ? null : mode.event.id}
             closePanel={null}
+            below={() => composer.current?.focus()}
           />
         </ol>
       </div>
@@ -151,6 +152,7 @@ export function ThreadPanel(props: {
           scrolling={pages(scroller)}
           focusLine={(event) => listed.current!.querySelector<HTMLElement>(`[data-event="${event}"]`)?.focus()}
           back={() => moveLine(listed.current!, -1)}
+          up={() => moveLine(listed.current!, 'last')}
         />
       )}
     </SidePanel>

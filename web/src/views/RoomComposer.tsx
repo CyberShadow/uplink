@@ -1,10 +1,10 @@
 // The box to write to a room or one of its threads (SPEC §12.11):
 // Markdown, and commands as Element's (`/me`, `/plain`, `/invite`…), with
 // completions of commands, members and emoji; a reply to a message, or an
-// edit of one's own (Up edits the last), which begins from the text the
-// server makes of it; and files, attached, pasted or dropped. What is
-// written, what it replies to and its files are the box's draft (§7.6):
-// the server's, saved as typed, and so every tab's.
+// edit of one's own, which begins from the text the server makes of it;
+// and files, attached, pasted or dropped. What is written, what it
+// replies to and its files are the box's draft (§7.6): the server's,
+// saved as typed, and so every tab's.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import type { FileCaption, Room, RoomBox, RoomEvent, RoomEventId } from '../generated/protocol'
@@ -63,8 +63,8 @@ export function Composer(props: {
   textarea: preact.RefObject<HTMLTextAreaElement>
   mode: Mode
   setMode: (mode: Mode) => void
-  /** The account's messages of text there, oldest first: Up edits the
-   * last, and what they said is recalled, to send again. */
+  /** The account's messages of text there, oldest first: what they
+   * said is recalled, to send again. */
   own: readonly RoomEvent[]
   /** Of a thread's box, the thread's root (a Matrix event id). */
   thread: string | null
@@ -75,6 +75,9 @@ export function Composer(props: {
   /** Where Esc goes from the box: a thread's, to its messages; else,
    * nowhere. */
   back: (() => void) | null
+  /** Where Up goes from the start of the box: to the latest line of what
+   * it writes to, above it. */
+  up: () => void
 }) {
   const { room, at, mode, setMode, thread } = props
   const { matrix } = useServices()
@@ -452,9 +455,16 @@ export function Composer(props: {
             if (event.key === 'Enter' && !event.shiftKey) {
               event.preventDefault()
               send()
-            } else if (event.key === 'ArrowUp' && NO_MODIFIERS(event) && value === '' && !editing && props.own.length > 0) {
+            } else if (
+              event.key === 'ArrowUp' &&
+              NO_MODIFIERS(event) &&
+              event.currentTarget.selectionStart === 0 &&
+              event.currentTarget.selectionEnd === 0
+            ) {
+              // From the first line, Up goes to its start, as the
+              // browser's; from there, out of the box, up to the lines.
               event.preventDefault()
-              setMode({ type: 'edit', event: props.own.at(-1)!, back: false })
+              props.up()
             } else if (event.key === 'Escape') {
               if (mode.type !== 'new') {
                 leave()
