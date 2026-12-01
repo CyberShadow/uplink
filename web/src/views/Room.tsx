@@ -409,6 +409,7 @@ function Timeline(props: { room: Room; panel: Panel; at: RoomEventId | null; fir
               readers={readers}
               act={act}
               openThread={openThread}
+              threadOpen={panel?.type === 'thread' ? panel.root : null}
               markUnreadFrom={reading.markUnreadFrom}
               details={(event) => navigate(roomDetailsPath(room.id, event))}
               openMember={openMember}
@@ -557,6 +558,8 @@ export function Events(props: {
   /** Of the main timeline, opens a thread by its root, and what of it
    * has the focus then. */
   openThread: ((root: RoomEventId, focus: ThreadOpened['focus']) => void) | null
+  /** Of the main timeline, the root of the thread open beside it, if one. */
+  threadOpen: RoomEventId | null
   /** Of the main timeline, marks it unread from an event on. */
   markUnreadFrom: ((event: RoomEventId) => void) | null
   /** Of the main timeline, shows a message's details. */
@@ -619,12 +622,14 @@ export function Events(props: {
       first: () => lineOf(props.list.current!)?.focus(),
       last: () => moveLine(props.list.current!, 'last'),
       ...(openThread && {
-        // The line's own thread; else, the panel open; else, the thread
-        // the line would begin.
+        // The line's thread: where the focus was in it, if open; else,
+        // at its first message. A line with none goes to the panel open,
+        // but another's thread, which the thread it would begin replaces.
         right: () => {
           const can = focused()
-          if (can.thread) openThread(can.id, 'first')
-          else if (!enterRegion('panel') && can.replyInThread) openThread(can.id, 'first')
+          if (can.id === props.threadOpen) enterRegion('panel')
+          else if (can.thread) openThread(can.id, 'first')
+          else if ((props.threadOpen !== null || !enterRegion('panel')) && can.replyInThread) openThread(can.id, 'first')
         },
       }),
       react: () => {

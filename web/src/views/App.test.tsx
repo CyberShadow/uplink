@@ -2037,16 +2037,25 @@ describe('matrix', () => {
     await user.keyboard('{ArrowLeft}')
     expect(document.activeElement).toBe(line(root))
     expect(screen.getByRole('complementary', { name: 'Thread' })).toBeTruthy()
-    // From a line with no thread of its own, → goes to the one open, where
-    // the focus was in it; ← back to that line.
-    await user.keyboard('j{ArrowRight}')
+    // From its root, → goes back to where the focus was in it.
+    await user.keyboard('{ArrowRight}')
     expect(document.activeElement).toBe(threadLine('lunch then'))
+    await user.keyboard('{ArrowLeft}')
+    expect(document.activeElement).toBe(line(root))
+    // From a line with no thread of its own, → begins its thread, in
+    // place of another's open; ← back to that line.
+    await user.keyboard('j{ArrowRight}')
+    await waitFor(() => expect(document.activeElement).toBe(threadLine('Elsewhere')))
     await user.keyboard('{ArrowLeft}')
     expect(document.activeElement).toBe(line(other))
     // Home and End go to the first and last of the list that has the focus.
     await user.keyboard('{Home}')
     expect(document.activeElement).toBe(line(root))
-    await user.keyboard('{ArrowRight}{Home}')
+    await user.keyboard('{ArrowRight}')
+    await waitFor(() => expect(document.activeElement).toBe(threadLine('Plans')))
+    await user.keyboard('{End}')
+    expect(document.activeElement).toBe(threadLine('lunch then'))
+    await user.keyboard('{Home}')
     expect(document.activeElement).toBe(threadLine('Plans'))
     await user.keyboard('{End}')
     expect(document.activeElement).toBe(threadLine('lunch then'))

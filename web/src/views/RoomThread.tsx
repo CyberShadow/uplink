@@ -131,6 +131,7 @@ export function ThreadPanel(props: {
             readers={NO_READERS_BY_EVENT}
             act={act}
             openThread={null}
+            threadOpen={null}
             markUnreadFrom={null}
             details={null}
             openMember={props.openMember}

@@ -184,7 +184,7 @@ export const KEYMAP: Binding[] = [
   },
   { action: 'edit', keys: ['e'], label: 'e', help: 'Edit the message (in a room, your own); in the calendar: the event open, if your own' },
   { action: 'thread', keys: ['t'], label: 't', help: 'Open the message\'s thread, or reply in one (in a room)' },
-  { action: 'right', keys: ['ArrowRight'], label: '→', help: "Open the message's thread, at its first message; or go to the panel beside the room (in a room)" },
+  { action: 'right', keys: ['ArrowRight'], label: '→', help: "The message's thread: opened at its first message, or, open, where the focus was in it; with none, the panel beside the room, or else (beside another's thread too) the thread it would begin (in a room)" },
   { action: 'left', keys: ['ArrowLeft'], label: '←', help: "From the panel beside a room, back to the room's messages" },
   { action: 'first', keys: ['Home'], label: 'Home', help: 'The first of a list that has the focus (in a room: the earliest message shown)' },
   { action: 'last', keys: ['End'], label: 'End', help: 'The last of a list that has the focus (in a room: the latest message)' },

@@ -4207,9 +4207,11 @@ first line, the first `↑` goes there, as the browser's) to the latest
 line; in a thread, its own. Keys act on the
 line's message, as Slack's do on the one it focuses: `r` replies, `e` edits
 one's own, `t` opens its thread or replies in one, at its box; `→`, as
-Slack's, at its first message (the line's own thread; else the panel
-open beside the timeline, whichever it is, where the focus was in it
-last; else the thread the line would begin), and `←`, from within a
+Slack's, its thread (the line's own, at its first message, or, if
+already open, where the focus was in it last; with none, the panel open
+beside the timeline, where the focus was in it last, but for another
+line's thread, which, as Slack's, the thread the line would begin
+replaces; else, that thread), and `←`, from within a
 panel, goes back to the timeline (where the focus was in it last; else,
 from a thread, its root's line, or the latest), so that the two move
 between the timeline and the panel open; in a thread, `i`/`Enter` write
