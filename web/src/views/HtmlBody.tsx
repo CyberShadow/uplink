@@ -4,11 +4,12 @@
 // fetches in the client's stead (or redirects to, for the hosts it is
 // told to), load by host, as asked for; likely tracking pixels, never.
 
-import { useEffect, useMemo, useState } from 'preact/hooks'
+import { useMemo, useState } from 'preact/hooks'
 import type { RemoteHost } from '../generated/protocol'
 import { keepFocus, takeKeys } from '../keymap'
 import styles from './Mail.module.css'
 import { MenuButton, type MenuItem } from './Menu'
+import { useMediaQuery } from './mediaQuery'
 import { QUOTE_CLASS, foldHtml } from './quote'
 
 /** Where the server fetches a host's remote images for a mail:
@@ -36,18 +37,6 @@ html.dark :is(img, video, [background], [style*="background-image"]) { filter: i
 html:not(.quote) .${QUOTE_CLASS} { display: none; }`
 
 const DARK = '(prefers-color-scheme: dark)'
-
-/** Whether the theme is dark, as the system's is, following it. */
-function useDark(): boolean {
-  const [dark, setDark] = useState(() => matchMedia(DARK).matches)
-  useEffect(() => {
-    const query = matchMedia(DARK)
-    const changed = () => setDark(query.matches)
-    query.addEventListener('change', changed)
-    return () => query.removeEventListener('change', changed)
-  }, [])
-  return dark
-}
 
 /** `html` with its `<style>` elements marked as shown with the remote
  * images of `hosts`. Firefox reuses a sheet it parsed for a document
@@ -98,7 +87,7 @@ export function HtmlBody(props: {
   const shown = asked ? new Set(props.hosts.map((h) => h.host)) : props.shown
   const hidden = props.hosts.filter((h) => !shown.has(h.host))
   const [quoteShown, setQuoteShown] = useState(false)
-  const dark = useDark()
+  const dark = useMediaQuery(DARK)
   const [html, folded] = useMemo(
     () => (props.fold ? foldHtml(props.html) : [props.html, false]),
     [props.html, props.fold],

@@ -27,6 +27,14 @@ def matrix(token, method, path, body=None):
     return json.loads(machine.succeed(f"curl -sf -X {method} {auth} {data} {shlex.quote(MATRIX + path)}"))
 
 
+def upload(token, content_type, encoded):
+    curl = shlex.join([
+        "curl", "-sf", "-H", f"Authorization: Bearer {token}", "-H", f"Content-Type: {content_type}",
+        "--data-binary", "@-", "http://127.0.0.1:6167/_matrix/media/v3/upload",
+    ])
+    return json.loads(machine.succeed(f"echo {shlex.quote(encoded)} | base64 -d | {curl}"))["content_uri"]
+
+
 def register(user):
     return matrix(None, "POST", "/register", {
         "username": user, "password": "matrix-password", "auth": {"type": "m.login.dummy"},
@@ -381,3 +389,22 @@ with subtest("every view fits a phone at 320 and 390 pixels"):
     assert {sample["width"] for sample in result["badges"]} == {320, 390}, result["badges"]
     assert all(sample["mail"] and sample["planning"] for sample in result["badges"]), result["badges"]
     assert not result["pageerror"], result["pageerror"]
+
+with subtest("under reduced motion, an animated image is still until hovered or focused"):
+    motion = matrix(bob, "POST", "/createRoom", {"name": "Motion", "invite": ["@alice:localhost"]})["room_id"]
+    matrix(alice, "POST", f"/rooms/{motion}/join", {})
+    # A looping 16×16 GIF made with Pillow: red, then blue, 100 ms each.
+    gif = (
+        "R0lGODlhEAAQAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAEAAQAAAI"
+        "HQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFgQEBACH5BAEKAAEALAAAAAAQABAAgQAA/wAAAAAAAAAAAAgd"
+        "AAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWBAQEAOw=="
+    )
+    mxc = upload(bob, "image/gif", gif)
+    matrix(bob, "PUT", f"/rooms/{motion}/send/m.room.message/motion-1", {
+        "msgtype": "m.image",
+        "body": "red-blue.gif",
+        "url": mxc,
+        "info": {"w": 16, "h": 16, "mimetype": "image/gif", "thumbnail_url": mxc},
+    })
+    for browser in ["chromium", "firefox"]:
+        ui(f"reduced_motion {browser}")

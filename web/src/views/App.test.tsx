@@ -1,5 +1,5 @@
 import { signal } from '@preact/signals'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/preact'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/preact'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Badges, Entry, Marks, MemberState, RoomEvent, Unseen } from '../generated/protocol'
@@ -3436,17 +3436,21 @@ describe('room timeline', () => {
     expect(line.querySelectorAll('pre')).toHaveLength(1)
   })
 
-  it('shows HTML, media, and edits with their history', async () => {
-    server.addMatrixAccount()
-    const room = server.addRoom('Lounge')
-    server.receive(room.id, { body: '**bold**', html: '<strong>bold</strong> <a href="https://x.org">x</a>' })
-    const image = server.receive(room.id, {
+  function receiveCatImage(room: number) {
+    return server.receive(room, {
       msgtype: 'm.image',
       body: 'cat.png',
       raw: JSON.stringify({
         content: { msgtype: 'm.image', body: 'cat.png', url: 'mxc://example.org/cat', info: { w: 640, h: 480 } },
       }),
     })
+  }
+
+  it('shows HTML, media, and edits with their history', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    server.receive(room.id, { body: '**bold**', html: '<strong>bold</strong> <a href="https://x.org">x</a>' })
+    const image = receiveCatImage(room.id)
     server.receive(room.id, {
       msgtype: 'm.file',
       body: 'notes.pdf',
@@ -3475,6 +3479,49 @@ describe('room timeline', () => {
     expect([...history.querySelectorAll('li div')].map((d) => d.textContent)).toEqual(['Frist', 'Firs', 'First'])
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('draws a still timeline image on load and follows reduced motion changes', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lounge')
+    const image = receiveCatImage(room.id)
+    const media = '(prefers-reduced-motion: reduce)'
+    const preference = Object.assign(new EventTarget(), {
+      media,
+      matches: true,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    })
+    const matchMedia = window.matchMedia
+    const drawImage = vi.fn()
+    const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D)
+    window.matchMedia = (query) => query === media ? preference : matchMedia(query)
+    try {
+      await start(`/rooms/${room.id}`)
+      const link = await within(timeline()).findByRole('link', { name: 'cat.png' })
+      const img = within(link).getByRole('img', { name: 'cat.png' })
+      expect(img.getAttribute('src')).toBe(`/api/rooms/${room.id}/events/${image.id}/thumbnail/example.org/cat`)
+      expect(link.querySelectorAll('canvas')).toHaveLength(1)
+      expect(drawImage).not.toHaveBeenCalled()
+
+      fireEvent.load(img)
+      expect(drawImage.mock.calls.map(([source]) => source)).toEqual([img])
+
+      preference.matches = false
+      act(() => { preference.dispatchEvent(new Event('change')) })
+      expect(link.querySelector('canvas')).toBeNull()
+      expect(within(link).getByRole('img', { name: 'cat.png' })).toBe(img)
+
+      preference.matches = true
+      act(() => { preference.dispatchEvent(new Event('change')) })
+      expect(link.querySelectorAll('canvas')).toHaveLength(1)
+      expect(drawImage.mock.calls.map(([source]) => source)).toEqual([img, img])
+    } finally {
+      window.matchMedia = matchMedia
+      context.mockRestore()
+    }
   })
 
   it('reacts, showing the reaction being sent, and takes it back', async () => {

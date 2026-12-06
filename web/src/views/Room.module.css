@@ -417,6 +417,29 @@ a.sender:hover .name {
   background: var(--nav-bg);
 }
 
+/* Under reduced motion, overlay the first frame until hovered or focused. */
+.still {
+  position: relative;
+}
+
+.still canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--nav-bg);
+}
+
+/* Opacity keeps the image accessible so the link keeps its name. */
+.still:not(:hover, :focus-visible) img {
+  opacity: 0;
+}
+
+.still:is(:hover, :focus-visible) canvas {
+  display: none;
+}
+
 .file {
   display: inline-flex;
   align-items: center;

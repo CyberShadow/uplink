@@ -865,6 +865,58 @@ def hostile_matrix(page):
     }
 
 
+def reduced_motion(page):
+    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Motion\b")).click(timeout=15000)
+    page.emulate_media(reduced_motion="reduce")
+    timeline = page.get_by_role("list", name="Timeline")
+    link = timeline.get_by_role("link", name="red-blue.gif", exact=True)
+    img = link.get_by_role("img", name="red-blue.gif", exact=True)
+    canvas = link.locator("canvas")
+    pixel = """canvas => {
+        const sample = document.createElement('canvas')
+        sample.width = sample.height = 1
+        const context = sample.getContext('2d', { willReadFrequently: true })
+        context.drawImage(canvas, Math.floor(canvas.width / 2), Math.floor(canvas.height / 2),
+                          1, 1, 0, 0, 1, 1)
+        return Array.from(context.getImageData(0, 0, 1, 1).data)
+    }"""
+
+    def expect_still():
+        expect(canvas).to_be_visible(timeout=15000)
+        expect(img).to_have_css("opacity", "0")
+        page.wait_for_function(f"canvas => ({pixel})(canvas)[3] === 255", arg=canvas.element_handle())
+        # Let both 100 ms frames elapse before checking the still.
+        page.wait_for_timeout(250)
+        rgba = canvas.evaluate(pixel)
+        assert rgba == [255, 0, 0, 255], rgba
+
+    expect_still()
+    link.hover()
+    expect(canvas).to_have_css("display", "none")
+    expect(img).to_have_css("opacity", "1")
+
+    page.mouse.move(0, 0)
+    expect(canvas).to_be_visible()
+    expect(img).to_have_css("opacity", "0")
+    # Tab back onto the link to enter keyboard focus in both browsers.
+    link.focus()
+    page.keyboard.press("Tab")
+    page.keyboard.press("Shift+Tab")
+    assert link.evaluate("a => a.matches(':focus-visible')")
+    expect(canvas).to_have_css("display", "none")
+    expect(img).to_have_css("opacity", "1")
+
+    link.blur()
+    expect(canvas).to_be_visible()
+    expect(img).to_have_css("opacity", "0")
+    page.emulate_media(reduced_motion="no-preference")
+    expect(canvas).to_have_count(0)
+    expect(img).to_have_css("opacity", "1")
+
+    page.emulate_media(reduced_motion="reduce")
+    expect_still()
+
+
 def room_history(page):
     """Opens the Archive room, and scrolls to the top of what it shows:
     how many lines it showed, how many once more loaded, and how far the
@@ -1424,7 +1476,7 @@ def signed_out(page, path):
 
 STEPS = {
     f.__name__: f
-    for f in [layout_fixture, read, archive, undo, label, search, reply, matrix, todos, home, home_mobile, history, trash, attachment, tabs, room_draft, hostile, hostile_matrix, room_history, room_keys, layout, auth]
+    for f in [layout_fixture, read, archive, undo, label, search, reply, matrix, todos, home, home_mobile, history, trash, attachment, tabs, room_draft, hostile, hostile_matrix, reduced_motion, room_history, room_keys, layout, auth]
 }
 
 

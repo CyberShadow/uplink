@@ -41,6 +41,7 @@ import {
 } from '../matrix'
 import { Confirm } from './Confirm'
 import { Icon } from './Icon'
+import { useMediaQuery } from './mediaQuery'
 import { MenuButton, type MenuItem } from './Menu'
 import { ReactionPicker } from './ReactionPicker'
 import { fileSize } from './size'
@@ -683,6 +684,37 @@ export function pretty(raw: string): string {
   return JSON.stringify(JSON.parse(raw), null, 2)
 }
 
+/** Show a still frame under reduced motion until the link is hovered or focused. */
+function TimelineImage(props: {
+  src: string
+  alt: string
+  size: { width?: number; height?: number }
+  href: string
+  title: string
+}) {
+  const { src, alt, size, href, title } = props
+  const still = useMediaQuery('(prefers-reduced-motion: reduce)')
+  const [loaded, setLoaded] = useState(false)
+  const image = useRef<HTMLImageElement>(null)
+  const frame = useRef<HTMLCanvasElement>(null)
+  useLayoutEffect(() => {
+    if (!still || !loaded) return
+    const img = image.current!
+    const canvas = frame.current!
+    canvas.width = img.width * devicePixelRatio
+    canvas.height = img.height * devicePixelRatio
+    // drawImage uses the animation's default image or first frame.
+    canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height)
+  }, [still, loaded])
+
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" class={still ? `${styles.media} ${styles.still}` : styles.media} title={title}>
+      <img ref={image} onLoad={() => setLoaded(true)} src={src} alt={alt} loading="lazy" {...size} />
+      {still && <canvas ref={frame} />}
+    </a>
+  )
+}
+
 /** An image, video, audio or file the message sends. */
 function Media(props: {
   room: Room
@@ -701,11 +733,8 @@ function Media(props: {
   const size = fitted(info, props.box)
   let shownMedia
   if (event.kind === 'm.sticker' || content.msgtype === 'm.image') {
-    shownMedia = (
-      <a href={found.full} target="_blank" rel="noopener noreferrer" class={styles.media} title={name}>
-        <img src={found.thumbnail ?? found.full} alt={content.body ?? name} loading="lazy" {...size} />
-      </a>
-    )
+    const src = found.thumbnail ?? found.full
+    shownMedia = <TimelineImage key={src} src={src} href={found.full} alt={content.body ?? name} title={name} size={size} />
   } else if (content.msgtype === 'm.video') {
     shownMedia = (
       <video
