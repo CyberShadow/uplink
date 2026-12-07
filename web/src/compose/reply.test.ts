@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Identity, MessageContent } from '../generated/protocol'
+import { dateTime } from '../format'
+import { splitText } from '../views/quote'
 import { respond } from './reply'
 
 const own: Identity[] = [
@@ -31,6 +33,32 @@ function message(fields: Partial<MessageContent>): MessageContent {
 }
 
 describe('replies', () => {
+  it.each(['reply', 'replyAll'] as const)('quotes plain originals for %s and folds the attribution', (kind) => {
+    const original = message({ body_text: 'First <line>\r\n\r\n> nested & literal' })
+    const { content, inReplyTo } = respond(kind, original, own)
+    const quote = `On ${dateTime(0)}, Alice <alice@example.net> wrote:\n> First <line>\n> \n> > nested & literal`
+    expect(content.format).toBe('plain')
+    expect(content.body).toBe(`\n\n${quote}`)
+    expect(inReplyTo).toBe(original.id)
+    expect(splitText(`Thanks!${content.body}`)).toEqual(['Thanks!', quote])
+  })
+
+  it('forwards a plain original with its headers and quoted lines', () => {
+    const original = message({ to_addrs: ['me@example.org'], body_text: 'One\nTwo' })
+    const { content, inReplyTo } = respond('forward', original, own)
+    expect(content.format).toBe('plain')
+    expect(content.body).toContain('From: Alice <alice@example.net>\n')
+    expect(content.body).toContain('Subject: Plans\nTo: me@example.org\n\n> One\n> Two')
+    expect(inReplyTo).toBeNull()
+  })
+
+  it.each(['reply', 'replyAll', 'forward'] as const)('uses HTML for %s when there is an HTML part', (kind) => {
+    const original = message({ body_html: '', body_text: 'Literal <tag> & text' })
+    const { content } = respond(kind, original, own)
+    expect(content.format).toBe('html')
+    expect(content.body).toContain('<p>Literal &lt;tag&gt; &amp; text</p>')
+  })
+
   it('to all leave out every address of the account', () => {
     const original = message({
       to_addrs: ['ME@example.org', 'bob@example.net'],

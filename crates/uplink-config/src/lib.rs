@@ -285,6 +285,8 @@ pub struct GmailAccountConfig {
     /// at which is.
     #[serde(default)]
     pub identities: Vec<Identity>,
+    #[serde(default)]
+    pub compose_format: uplink_protocol::compose::DraftFormat,
     pub oauth: GmailOAuthConfig,
     /// Where Google's services are; tests point these at a fake.
     #[serde(default)]
@@ -349,6 +351,8 @@ pub struct M365AccountConfig {
     /// at which is.
     #[serde(default)]
     pub identities: Vec<Identity>,
+    #[serde(default)]
+    pub compose_format: uplink_protocol::compose::DraftFormat,
     pub oauth: M365OAuthConfig,
     /// Exchange's IMAP server (Exchange Online's: `outlook.office365.com`),
     /// if the Inbox is to be watched there by IDLE (SPEC §8.3); else the
@@ -421,6 +425,8 @@ pub struct ImapAccountConfig {
     /// at which is.
     #[serde(default)]
     pub identities: Vec<Identity>,
+    #[serde(default)]
+    pub compose_format: uplink_protocol::compose::DraftFormat,
     /// The name the servers know the account by, if not its address.
     #[serde(default)]
     pub user: Option<String>,
@@ -472,6 +478,8 @@ pub struct Pop3AccountConfig {
     /// at which is.
     #[serde(default)]
     pub identities: Vec<Identity>,
+    #[serde(default)]
+    pub compose_format: uplink_protocol::compose::DraftFormat,
     /// The name the servers know the account by, if not its address.
     #[serde(default)]
     pub user: Option<String>,
@@ -566,6 +574,8 @@ pub struct JmapAccountConfig {
     /// at which is.
     #[serde(default)]
     pub identities: Vec<Identity>,
+    #[serde(default)]
+    pub compose_format: uplink_protocol::compose::DraftFormat,
     /// The name the server knows the account by, if not its address.
     #[serde(default)]
     pub user: Option<String>,

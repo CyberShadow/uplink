@@ -1,6 +1,6 @@
-// The compose window (SPEC §8.5): address fields, subject, and a TipTap
-// editor for the body. TipTap's core is framework-agnostic, so it is used
-// directly rather than through its React bindings (SPEC §15.1). Loaded
+// The compose window (SPEC §8.5): address fields, subject, and an HTML or
+// plain-text editor for the body. TipTap's core is framework-agnostic, so
+// it is used directly (SPEC §15.1). Loaded
 // lazily: it is most of the bundle.
 
 import { Editor } from '@tiptap/core'
@@ -25,7 +25,7 @@ export default function Compose(props: { draft?: string }) {
   useTitle(...(session ? [session.content.value.subject || '(no subject)', 'Draft'] : []))
   if (!loaded) return <p class={styles.placeholder}>Loading…</p>
   if (!draft) return <p class={styles.placeholder}>This draft was sent or discarded.</p>
-  return <ComposeForm session={session!} draft={draft} />
+  return <ComposeForm key={draft.id} session={session!} draft={draft} />
 }
 
 const ADDRESS_FIELDS: [DraftField, string][] = [
@@ -41,11 +41,15 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
   const form = useRef<HTMLFormElement>(null)
   const inputs = useRef(new Map<DraftField, HTMLInputElement>())
   const editor = useRef<Editor | null>(null)
-  const body = useRef<HTMLDivElement>(null)
+  const htmlBody = useRef<HTMLDivElement>(null)
+  const plainBody = useRef<HTMLTextAreaElement>(null)
+  const opened = useRef(false)
+  const plain = draft.content.format === 'plain'
   const content = session.content.value
   const gone = session.state.value === 'gone'
   const picker = useRef<HTMLInputElement>(null)
   const [uploading, setUploading] = useState(0)
+  const [switching, setSwitching] = useState(false)
   const attach = async (files: readonly File[]) => {
     setUploading((n) => n + files.length)
     try {
@@ -55,57 +59,84 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
     }
   }
 
-  const close = () => {
-    session.flush()
+  const leave = () => {
     if (history.length > 1) history.back()
     else route('/')
   }
+  const close = async () => {
+    if (await session.flush() || session.state.value === 'gone') leave()
+  }
   const send = async () => {
-    if (uploading > 0) return
-    await session.flush()
-    if (session.state.value === 'gone') return
-    if (await drafts.send(draft.id)) close()
+    if (uploading > 0 || switching) return
+    if (!(await session.flush()) || session.state.value === 'gone') return
+    if (await drafts.send(draft.id)) leave()
   }
   const discard = async () => {
-    if (await drafts.discard(draft.id)) close()
+    if (await drafts.discard(draft.id)) leave()
+  }
+  const toggleDraftFormat = async () => {
+    if (gone || switching) return
+    setSwitching(true)
+    try {
+      if (await session.flush() && session.state.value !== 'gone') {
+        await drafts.setFormat(draft.id, plain ? 'html' : 'plain')
+      }
+    } finally {
+      setSwitching(false)
+    }
   }
   useKeymap({ send, close }, { within: form })
+  useKeymap({ toggleDraftFormat }, { within: form, capture: true })
 
-  // Before paint, so that keys typed at once go where writing starts.
+  // Keep both hosts mounted so focus can be checked before either is hidden.
   useLayoutEffect(() => {
-    const instance = new Editor({
-      element: body.current!,
-      extensions: [StarterKit],
-      content: session.content.peek().body,
-      onUpdate: ({ editor }) => session.set('body', editor.getHTML()),
-    })
-    editor.current = instance
-    // Where writing starts: the recipients, or for a reply, the body, whose
-    // selection starts at its start. Not by tiptap's `focus`, which waits
-    // for the next frame: a key pressed before it would miss the editor.
-    if (session.content.peek().to === '') inputs.current.get('to')!.focus()
-    else instance.view.focus()
-    return () => instance.destroy()
-  }, [session])
+    const html = htmlBody.current!
+    const textarea = plainBody.current!
+    const active = document.activeElement
+    const focusBody = html.contains(active) || active === textarea
+    const first = !opened.current
+    opened.current = true
+    editor.current?.destroy()
+    editor.current = null
+    html.hidden = plain
+    textarea.hidden = !plain
+    if (plain) {
+      textarea.setSelectionRange(0, 0)
+    } else {
+      editor.current = new Editor({
+        element: html,
+        extensions: [StarterKit],
+        content: session.content.peek().body,
+        onUpdate: ({ editor }) => session.set('body', editor.getHTML()),
+      })
+    }
+    if (first && session.content.peek().to === '') {
+      inputs.current.get('to')!.focus()
+    } else if (first || focusBody) {
+      if (plain) textarea.focus()
+      else editor.current!.view.focus()
+    }
+  }, [session, plain, draft.format_revision])
 
-  useEffect(() => {
-    // Without an update: it would send the editor's HTML as an edit, which
-    // for an empty draft is `<p></p>`, from every tab that opens it.
-    editor.current!.setEditable(!gone, false)
-  }, [gone])
+  useLayoutEffect(() => () => editor.current?.destroy(), [])
+
+  useLayoutEffect(() => {
+    // Suppress updates when locking the editor while the conversion is pending.
+    editor.current?.setEditable(!(gone || switching), false)
+  }, [gone, switching, plain, draft.format_revision])
 
   // Edits from elsewhere, rebased into what is typed here.
   useEffect(() => {
     session.onRebase = (field, from, to) => {
-      if (field === 'body') {
-        const instance = editor.current!
+      const instance = editor.current
+      if (field === 'body' && instance) {
         const { from: start, to: end } = instance.state.selection
         instance.commands.setContent(to, { emitUpdate: false })
         const size = instance.state.doc.content.size
         instance.commands.setTextSelection({ from: Math.min(start, size), to: Math.min(end, size) })
         return
       }
-      const input = inputs.current.get(field)!
+      const input = field === 'body' ? plainBody.current! : inputs.current.get(field)!
       const edit = diff(from, to)!
       const [start, end] = [input.selectionStart ?? 0, input.selectionEnd ?? 0]
       input.value = to
@@ -172,7 +203,16 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
       )}
       {ADDRESS_FIELDS.map(([name, label]) => field(name, label))}
       {field('subject', 'Subject')}
-      <div class={styles.body} ref={body} aria-label="Body" />
+      <textarea
+        class={`${styles.body} ${styles.plain}`}
+        ref={plainBody}
+        aria-label={plain ? 'Body' : undefined}
+        value={content.body}
+        disabled={gone}
+        readOnly={switching}
+        onInput={(event) => session.set('body', event.currentTarget.value)}
+      />
+      <div class={styles.body} ref={htmlBody} aria-label={plain ? undefined : 'Body'} />
       {draft.attachments.length > 0 && (
         <ul class={styles.attachments} aria-label="Attachments">
           {draft.attachments.map((a) => (
@@ -193,7 +233,7 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
         </ul>
       )}
       <div class={styles.actions}>
-        <button type="submit" disabled={gone || uploading > 0}>
+        <button type="submit" disabled={gone || uploading > 0 || switching}>
           Send
         </button>
         <button type="button" onMouseDown={keepFocus} onClick={() => picker.current!.click()} disabled={gone}>
@@ -215,6 +255,9 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
         <button type="button" onMouseDown={keepFocus} onClick={discard} disabled={gone}>
           Discard
         </button>
+        <button type="button" onMouseDown={keepFocus} onClick={toggleDraftFormat} disabled={gone || switching}>
+          {plain ? 'Switch to HTML' : 'Switch to plain text'}
+        </button>
         <span class={styles.state} aria-live="polite">
           {gone
             ? 'Sent or discarded elsewhere'
@@ -224,7 +267,15 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
                 ? 'Saved'
                 : 'Saving…'}
         </span>
-        {session.error.value && <span class={styles.error}>{session.error.value}</span>}
+        {session.notice.value && (
+          <>
+            <span class={styles.error} role="alert">{session.notice.value}</span>
+            <button type="button" onMouseDown={keepFocus} onClick={() => { session.notice.value = null }}>
+              Dismiss notice
+            </button>
+          </>
+        )}
+        {session.error.value && <span class={styles.error} role="alert">{session.error.value}</span>}
       </div>
     </form>
   )

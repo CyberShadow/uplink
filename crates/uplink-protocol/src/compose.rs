@@ -20,6 +20,14 @@ pub struct DraftId(pub String);
 #[serde(transparent)]
 pub struct OutboxId(pub i64);
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftFormat {
+    #[default]
+    Html,
+    Plain,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct DraftContent {
@@ -31,7 +39,9 @@ pub struct DraftContent {
     pub cc: String,
     pub bcc: String,
     pub subject: String,
-    /// HTML, as the editor produces it.
+    #[serde(default)]
+    pub format: DraftFormat,
+    /// The body as produced by the editor, in `format`.
     pub body: String,
 }
 
@@ -75,6 +85,9 @@ pub struct Draft {
     pub account: String,
     /// Number of edits applied since creation.
     pub revision: i64,
+    /// Revision of the last format change, or zero.
+    #[serde(default)]
+    pub format_revision: i64,
     pub content: DraftContent,
     /// In the order attached. Not part of `content`: attaching and
     /// detaching are ops of their own, and leave the revision as it is.
@@ -274,6 +287,16 @@ pub struct DraftEdited {
     pub revision: i64,
     pub field: DraftField,
     pub splice: Splice,
+}
+
+/// A draft's format and body changed together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct DraftFormatChanged {
+    pub draft: DraftId,
+    pub revision: i64,
+    pub format: DraftFormat,
+    pub body: String,
 }
 
 /// Drafts were created or deleted.

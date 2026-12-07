@@ -1483,12 +1483,14 @@ pub(crate) mod service {
                     id: "a".into(),
                     address: "a@x".into(),
                     identities: own("a@x"),
+                    compose_format: Default::default(),
                     provider: uplink_protocol::mail::MailProvider::Gmail,
                 },
                 ConfiguredAccount {
                     id: "b".into(),
                     address: "b@x".into(),
                     identities: own("b@x"),
+                    compose_format: Default::default(),
                     provider: uplink_protocol::mail::MailProvider::Gmail,
                 },
             ],
@@ -1818,6 +1820,7 @@ pub(crate) mod service {
                 id: "a".into(),
                 address: "a@x".into(),
                 identities: own("a@x"),
+                compose_format: Default::default(),
                 provider: uplink_protocol::mail::MailProvider::Gmail,
             }];
             let mut conn = db.reader();
@@ -1911,6 +1914,7 @@ pub(crate) mod service {
                 id: "a".into(),
                 address: "a@x".into(),
                 identities: own("a@x"),
+                compose_format: Default::default(),
                 provider: uplink_protocol::mail::MailProvider::Gmail,
             }];
             let places = |unseen: Option<&crate::query::Seen>| {
@@ -2314,6 +2318,7 @@ pub(crate) mod service {
                     name: None,
                 },
             ],
+            compose_format: Default::default(),
             provider: uplink_protocol::mail::MailProvider::Gmail,
         }];
         let mut conn = db.reader();
@@ -2895,6 +2900,7 @@ fn accounts_a_b() -> [crate::query::ConfiguredAccount; 2] {
         id: id.into(),
         address: format!("{id}@x"),
         identities: own(&format!("{id}@x")),
+        compose_format: Default::default(),
         provider: uplink_protocol::mail::MailProvider::Gmail,
     })
 }
@@ -3621,6 +3627,7 @@ fn speed_of_search_and_listing() {
         id: id.into(),
         address: format!("{id}@x"),
         identities: own(&format!("{id}@x")),
+        compose_format: Default::default(),
         provider: uplink_protocol::mail::MailProvider::Gmail,
     });
     for negation in ["-has:", "-"] {
@@ -3646,6 +3653,7 @@ fn speed_of_search_and_listing() {
                 id: "a".into(),
                 address: "a@x".into(),
                 identities: own("a@x"),
+                compose_format: Default::default(),
                 provider: uplink_protocol::mail::MailProvider::Gmail,
             }],
         )
@@ -3712,6 +3720,7 @@ fn speed_of_home_over_a_copy() {
                 address: format!("{id}@x"),
                 identities: own(&format!("{id}@x")),
                 id,
+                compose_format: Default::default(),
                 provider: uplink_protocol::mail::MailProvider::Gmail,
             }
         })

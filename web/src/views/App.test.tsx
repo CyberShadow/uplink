@@ -1375,17 +1375,187 @@ describe('compose', () => {
     await user.keyboard('r')
     const subject = await screen.findByRole('textbox', { name: 'Subject' })
     // Writing starts in the body, at once: keys pressed next go there.
-    expect(screen.getByLabelText('Body').contains(document.activeElement)).toBe(true)
+    const body = screen.getByRole('textbox', { name: 'Body' }) as HTMLTextAreaElement
+    expect(document.activeElement).toBe(body)
+    await user.keyboard('My reply')
+    expect(body.value).toMatch(/^My reply\n\n[\s\S]*\n> Body of First/)
     expect((subject as HTMLInputElement).value).toBe('Re: First')
     expect((screen.getByRole('textbox', { name: 'To' }) as HTMLInputElement).value).toBe('Bob <bob@example.org>')
     const [draft] = server.drafts.values()
     expect(draft.in_reply_to).toBe(client.mail.list.value!.conversations[0].latest.message)
-    expect(draft.content.body).toContain('<blockquote><p>Body of First</p></blockquote>')
+    expect(draft.content.format).toBe('plain')
     // Escape goes back, which the window does later: until it has, the
     // compose window is open, and its going back would be the next test's.
     await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Subject' })).toBeNull())
     await screen.findByText('Body of First')
+  })
+
+  it('starts typing at the top of a new plain draft', async () => {
+    server.addAccount('plain', [], [], 'plain')
+    server.deliver('plain', 'Hello')
+    const user = await start('/mail/plain/INBOX')
+    await user.keyboard('c')
+    const body = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Body' })
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'To' }))
+    body.focus()
+    await user.keyboard('My note')
+    expect(body.value).toBe('My note')
+  })
+
+  it('locks the body during both directions of a format conversion', async () => {
+    const request = server.request.bind(server)
+    let release!: () => void
+    let received!: () => void
+    const delay = () => {
+      const sent = new Promise<void>((resolve) => { received = resolve })
+      const pending = new Promise<void>((resolve) => { release = resolve })
+      return { sent, pending }
+    }
+    let conversion = delay()
+    vi.spyOn(server, 'request').mockImplementation(async (op) => {
+      if (op.type !== 'set_draft_format') return request(op)
+      received()
+      await conversion.pending
+      const body = op.format === 'plain' ? 'Saved text' : '<p>Saved text</p>'
+      return { type: 'dispatched', tx_log_id: server.formatElsewhere(op.draft, op.format, body) }
+    })
+
+    const user = await start()
+    await user.keyboard('c')
+    const rich = () => screen.getByLabelText('Body').querySelector<HTMLElement>('.ProseMirror')!
+    const toPlain = await screen.findByRole('button', { name: 'Switch to plain text' })
+    expect(rich().getAttribute('contenteditable')).toBe('true')
+    rich().focus()
+    await user.click(toPlain)
+    await conversion.sent
+    expect(rich().getAttribute('contenteditable')).toBe('false')
+    await user.keyboard('Ignored')
+    expect(rich().textContent).toBe('')
+    release()
+
+    const plain = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Body' })
+    await waitFor(() => expect(plain.readOnly).toBe(false))
+    expect(plain.value).toBe('Saved text')
+    conversion = delay()
+    plain.focus()
+    await user.click(screen.getByRole('button', { name: 'Switch to HTML' }))
+    await conversion.sent
+    expect(plain.readOnly).toBe(true)
+    await user.keyboard('Ignored')
+    expect(plain.value).toBe('Saved text')
+    release()
+    await waitFor(() => expect(rich().getAttribute('contenteditable')).toBe('true'))
+    expect(rich().textContent).toBe('Saved text')
+  })
+
+  it.each(['Switch to HTML', 'Send', 'Escape'])('keeps unsaved text if %s cannot flush', async (action) => {
+    const user = await start()
+    await user.keyboard('{Enter}')
+    await screen.findByText('Body of First')
+    await user.keyboard('r')
+    const body = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Body' })
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'Send' })
+    const toggle = screen.getByRole<HTMLButtonElement>('button', { name: 'Switch to HTML' })
+    const request = server.request.bind(server)
+    const failing = vi.spyOn(server, 'request').mockImplementation((op) =>
+      op.type === 'edit_draft' ? Promise.reject(new Error('Could not save draft')) : request(op),
+    )
+
+    await user.keyboard('Unsaved text')
+    if (action === 'Escape') await user.keyboard('{Escape}')
+    else await user.click(action === 'Send' ? send : toggle)
+
+    await screen.findByText('Could not save draft')
+    await waitFor(() => {
+      expect(toggle.disabled).toBe(false)
+      expect(send.disabled).toBe(false)
+      expect(body.readOnly).toBe(false)
+    })
+    expect(body.value).toMatch(/^Unsaved text\n/)
+    expect(failing.mock.calls.map(([op]) => op.type)).toContain('edit_draft')
+    expect(failing.mock.calls.map(([op]) => op.type)).not.toContain('set_draft_format')
+    expect(failing.mock.calls.map(([op]) => op.type)).not.toContain('send_draft')
+    expect(screen.getByRole('textbox', { name: 'Body' })).toBe(body)
+  })
+
+  it.each(['Switch to HTML', 'Send', 'Escape'])('aborts %s if a remote switch discards the body during flush', async (action) => {
+    const user = await start()
+    await user.keyboard('{Enter}')
+    await screen.findByText('Body of First')
+    await user.keyboard('r')
+    const body = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Body' })
+    const subject = screen.getByRole<HTMLInputElement>('textbox', { name: 'Subject' })
+    const [draft] = server.drafts.values()
+    const session = client.drafts.session(draft.id)
+    const request = server.request.bind(server)
+    let release!: () => void
+    let received!: () => void
+    const started = new Promise<void>((resolve) => { received = resolve })
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    const spy = vi.spyOn(server, 'request').mockImplementation(async (op) => {
+      if (op.type === 'edit_draft' && op.field === 'body') {
+        received()
+        await pending
+      }
+      return request(op)
+    })
+
+    await user.keyboard('Unsaved body')
+    if (action === 'Escape') await user.keyboard('{Escape}')
+    else await user.click(screen.getByRole('button', { name: action }))
+    await started
+    act(() => {
+      fireEvent.input(subject, { target: { value: 'Pending subject' } })
+      server.formatElsewhere(draft.id, 'html', '<p>Remote HTML body</p>')
+      // A second switch makes the local toggle's target different again.
+      server.formatElsewhere(draft.id, 'plain', 'Remote plain body')
+    })
+    await screen.findByText('Unsaved body edits were discarded because the draft format changed.')
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Switch to HTML' }).disabled).toBe(false))
+    release()
+
+    await waitFor(() => expect(server.drafts.get(draft.id)?.content.subject).toBe('Pending subject'))
+    await waitFor(() => expect(session.state.value).toBe('saved'))
+    await new Promise(requestAnimationFrame)
+    expect(server.drafts.get(draft.id)?.content.body).toBe('Remote plain body')
+    expect(screen.getByRole('textbox', { name: 'Body' })).toBe(body)
+    expect(body.value).toBe('Remote plain body')
+    expect(spy.mock.calls.map(([op]) => op.type)).not.toContain('set_draft_format')
+    expect(spy.mock.calls.map(([op]) => op.type)).not.toContain('send_draft')
+  })
+
+  it('shows a subject save failure alongside a dismissible body discard notice', async () => {
+    const user = await start()
+    await user.keyboard('{Enter}')
+    await screen.findByText('Body of First')
+    await user.keyboard('r')
+    const body = await screen.findByRole('textbox', { name: 'Body' })
+    const subject = screen.getByRole<HTMLInputElement>('textbox', { name: 'Subject' })
+    const [draft] = server.drafts.values()
+    let failSubject!: (error: Error) => void
+    const started = new Promise<void>((resolve) => {
+      vi.spyOn(server, 'request').mockImplementationOnce(() => {
+        resolve()
+        return new Promise((_resolve, reject) => { failSubject = reject })
+      })
+    })
+    act(() => {
+      fireEvent.input(subject, { target: { value: 'Unsaved subject' } })
+      fireEvent.input(body, { target: { value: 'Unsaved body' } })
+    })
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    await started
+    act(() => { server.formatElsewhere(draft.id, 'html', '<p>Remote body</p>') })
+    const notice = await screen.findByText('Unsaved body edits were discarded because the draft format changed.')
+    failSubject(new Error('Connection lost'))
+    await screen.findByText('Connection lost')
+    expect(notice.isConnected).toBe(true)
+    expect(subject.value).toBe('Unsaved subject')
+
+    await user.click(screen.getByRole('button', { name: 'Dismiss notice' }))
+    expect(notice.isConnected).toBe(false)
+    expect(screen.getByText('Connection lost')).toBeTruthy()
   })
 
   it('replies from the address the message was sent to', async () => {
@@ -1442,6 +1612,10 @@ describe('compose', () => {
     expect((subject as HTMLInputElement).value).toBe('Fwd: With files')
     const forwarded = await screen.findByRole('list', { name: 'Attachments' })
     expect(forwarded.textContent).toBe('minutes.pdf 2 KB×')
+    const body = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Body' })
+    body.focus()
+    await user.keyboard('My forward')
+    expect(body.value).toMatch(/^My forward\n\n-+ Forwarded message[\s\S]*\n> Body of With files/)
   })
 })
 

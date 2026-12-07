@@ -28,6 +28,7 @@ pub struct Account {
     /// The addresses its mail is sent from, and that are the user's in its
     /// mail (SPEC §3.2): `address` first, the default.
     pub identities: Vec<Identity>,
+    pub compose_format: crate::compose::DraftFormat,
     pub provider: MailProvider,
     /// Whether the first full sync has completed.
     pub synced: bool,

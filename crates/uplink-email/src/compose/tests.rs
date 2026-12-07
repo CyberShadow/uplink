@@ -3,6 +3,7 @@ use crate::{
     parse::parse,
     tests::{labels, new_entry, observed, raw, service::mail_with, Db},
 };
+use mail_parser::MimeHeaders;
 use uplink_protocol::{ErrorCode, ServerResponse, TxLogId};
 use uplink_tx_log::UndoError;
 
@@ -23,6 +24,7 @@ fn content(to: &str, subject: &str, body: &str) -> DraftContent {
         cc: String::new(),
         bcc: String::new(),
         subject: subject.into(),
+        format: DraftFormat::Html,
         body: body.into(),
     }
 }
@@ -40,6 +42,7 @@ fn put(id: &str, content: DraftContent) -> PutDraft {
         id: DraftId(id.into()),
         account: "a".into(),
         revision: 0,
+        format_revision: 0,
         content,
         attachments: vec![],
         in_reply_to: None,
@@ -61,6 +64,7 @@ fn edit(id: &str, revision: i64, (field, splice): (DraftField, Splice)) -> EditD
     EditDraft {
         id: DraftId(id.into()),
         revision: Some(revision),
+        format_revision: 0,
         field,
         splice,
     }
@@ -165,6 +169,208 @@ async fn edits_undo_one_at_a_time() {
     db.dispatcher.undo(TxLogId(second.0 + 1)).await.unwrap();
     assert_eq!(body(&db), "aXbY");
     assert_eq!(db.drafts()[0].revision, 4);
+}
+
+#[tokio::test]
+async fn format_conversion_undo_and_redo_preserve_other_fields() {
+    let db = Db::new();
+    let id = DraftId("d".into());
+    let original = "<p>A <strong>bold</strong> &amp; bright idea</p>";
+    db.dispatch(put("d", content("", "Plans", original))).await;
+    let mut live = db.hub.subscribe();
+
+    let conversion = db
+        .dispatch(SetDraftFormat::convert(id.clone(), 0, DraftFormat::Plain))
+        .await;
+    let plain = db.drafts()[0].content.body.clone();
+    assert_eq!(plain.trim(), "A bold & bright idea");
+    assert_eq!(db.drafts()[0].content.format, DraftFormat::Plain);
+    assert_eq!(
+        live.recv().await.unwrap().events,
+        [ServerEvent::DraftFormatChanged(DraftFormatChanged {
+            draft: id,
+            revision: 1,
+            format: DraftFormat::Plain,
+            body: plain.clone(),
+        })]
+    );
+
+    db.dispatch(edit("d", 1, splice(DraftField::Subject, 5, "", " today")))
+        .await;
+    let undo = db.dispatcher.undo(conversion).await.unwrap();
+    assert_eq!(db.drafts()[0].content, content("", "Plans today", original));
+
+    db.dispatcher.undo(undo).await.unwrap();
+    assert_eq!(
+        db.drafts()[0].content,
+        DraftContent {
+            format: DraftFormat::Plain,
+            ..content("", "Plans today", &plain)
+        }
+    );
+}
+
+#[tokio::test]
+async fn format_restore_requires_its_output_body_and_format() {
+    let db = Db::new();
+    let id = DraftId("d".into());
+    let plain = "A < B & C > D\nnext line\n\nnew paragraph";
+    db.dispatch(put(
+        "d",
+        DraftContent {
+            format: DraftFormat::Plain,
+            ..content("", "", plain)
+        },
+    ))
+    .await;
+    let conversion = db
+        .dispatch(SetDraftFormat::convert(id.clone(), 0, DraftFormat::Html))
+        .await;
+    let html = "<p>A &lt; B &amp; C &gt; D<br>next line</p><p>new paragraph</p>";
+    assert_eq!(db.drafts()[0].content, content("", "", html));
+
+    let later = db
+        .dispatch(edit("d", 1, splice(DraftField::Body, 3, "A", "Z")))
+        .await;
+    assert!(matches!(
+        db.dispatcher.undo(conversion).await,
+        Err(UndoError::Conflict { .. })
+    ));
+    assert!(db.drafts()[0].content.body.starts_with("<p>Z"));
+
+    db.dispatcher.undo(later).await.unwrap();
+    let undo = db.dispatcher.undo(conversion).await.unwrap();
+    let restored = db.drafts()[0].content.clone();
+    assert_eq!(restored.format, DraftFormat::Plain);
+    assert_eq!(restored.body, plain);
+
+    db.dispatch(edit("d", 4, splice(DraftField::Body, 0, "", "Later: ")))
+        .await;
+    assert!(matches!(
+        db.dispatcher.undo(undo).await,
+        Err(UndoError::Conflict { .. })
+    ));
+    assert_eq!(db.drafts()[0].content.body, format!("Later: {plain}"));
+
+    // Even an exact match of the expected body cannot restore over the same format.
+    db.dispatch(SetDraftFormat::convert(id, 5, DraftFormat::Html))
+        .await;
+    let html_now = db.drafts()[0].content.body.clone();
+    db.dispatch(edit("d", 6, splice(DraftField::Body, 0, &html_now, plain)))
+        .await;
+    assert!(matches!(
+        db.dispatcher.undo(undo).await,
+        Err(UndoError::Conflict { .. })
+    ));
+    assert_eq!(db.drafts()[0].content, content("", "", plain));
+}
+
+#[tokio::test]
+async fn plain_to_html_protects_spaces_and_expands_tabs() {
+    let db = Db::new();
+    db.dispatch(put(
+        "d",
+        DraftContent {
+            format: DraftFormat::Plain,
+            ..content("", "", "  alpha    beta\t\n\tgamma < & > \n\n next ")
+        },
+    ))
+    .await;
+    db.dispatch(SetDraftFormat::convert(
+        DraftId("d".into()),
+        0,
+        DraftFormat::Html,
+    ))
+    .await;
+
+    assert_eq!(
+        db.drafts()[0].content.body,
+        concat!(
+            "<p>&nbsp; alpha &nbsp; &nbsp;beta &nbsp; &nbsp;<br>",
+            "&nbsp; &nbsp; gamma &lt; &amp; &gt;&nbsp;</p>",
+            "<p>&nbsp;next&nbsp;</p>"
+        )
+    );
+}
+
+#[tokio::test]
+async fn format_restore_conflicts_after_a_later_switch_to_identical_body() {
+    let bold = "<p><strong>same text</strong></p>";
+    let italic = "<p><em>same text</em></p>";
+    for redo in [false, true] {
+        let db = Db::new();
+        let id = DraftId("d".into());
+        db.dispatch(put("d", content("", "", bold))).await;
+        let first = db
+            .dispatch(SetDraftFormat::convert(id.clone(), 0, DraftFormat::Plain))
+            .await;
+        let plain = db.drafts()[0].content.body.clone();
+        let target = if redo {
+            db.dispatcher.undo(first).await.unwrap()
+        } else {
+            db.dispatch(SetDraftFormat::convert(id.clone(), 1, DraftFormat::Html))
+                .await;
+            first
+        };
+        let html = db.drafts()[0].content.body.clone();
+        db.dispatch(edit("d", 2, splice(DraftField::Body, 0, &html, italic)))
+            .await;
+        db.dispatch(SetDraftFormat::convert(id.clone(), 3, DraftFormat::Plain))
+            .await;
+        assert_eq!(db.drafts()[0].content.body, plain);
+        if redo {
+            db.dispatch(SetDraftFormat::convert(id, 4, DraftFormat::Html))
+                .await;
+            let html = db.drafts()[0].content.body.clone();
+            db.dispatch(edit("d", 5, splice(DraftField::Body, 0, &html, bold)))
+                .await;
+        }
+        let unchanged = db.drafts();
+        let expected = if redo { bold } else { &plain };
+        assert_eq!(unchanged[0].content.body, expected);
+        assert!(matches!(
+            db.dispatcher.undo(target).await,
+            Err(UndoError::Conflict { .. })
+        ));
+        assert_eq!(db.drafts(), unchanged);
+    }
+}
+
+#[tokio::test]
+async fn body_splices_cannot_cross_a_format_change_but_subject_undo_can() {
+    let db = Db::new();
+    db.dispatch(put("d", content("", "Hi", "abc"))).await;
+    let body = db
+        .dispatch(edit("d", 0, splice(DraftField::Body, 0, "a", "A")))
+        .await;
+    let subject = db
+        .dispatch(edit("d", 1, splice(DraftField::Subject, 2, "", "!")))
+        .await;
+    db.dispatch(SetDraftFormat::convert(
+        DraftId("d".into()),
+        2,
+        DraftFormat::Plain,
+    ))
+    .await;
+
+    // Both splices still match their text.
+    for field in [DraftField::Body, DraftField::Subject] {
+        assert_eq!(
+            db.conflict(edit("d", 2, splice(field, 0, "", "stale ")))
+                .await,
+            "the draft is at revision 3, not 2"
+        );
+    }
+    assert!(db.drafts()[0].content.body.starts_with('A'));
+    assert!(matches!(
+        db.dispatcher.undo(body).await,
+        Err(UndoError::Conflict { .. })
+    ));
+    db.dispatcher.undo(subject).await.unwrap();
+    let draft = &db.drafts()[0];
+    assert_eq!(draft.content.subject, "Hi");
+    assert_eq!(draft.content.body.trim(), "Abc");
+    assert_eq!(draft.content.format, DraftFormat::Plain);
 }
 
 #[tokio::test]
@@ -565,6 +771,7 @@ fn messages_are_built_sanitized_with_reply_headers() {
             cc: "c@x".into(),
             bcc: "d@x".into(),
             subject: "Re: Lunch".into(),
+            format: DraftFormat::Html,
             body: "<p>Noon <b>works</b><script>alert(1)</script></p>".into(),
         },
         vec![],
@@ -603,6 +810,82 @@ fn messages_are_built_sanitized_with_reply_headers() {
         none.unwrap_err().to_string(),
         "the message has no recipients"
     );
+}
+
+#[test]
+fn plain_messages_have_one_fixed_text_part_and_keep_literal_text() {
+    let body = "<b>literal</b> & text\n\n> a quote\n  indented";
+    let raw = build_message(
+        &a_x(),
+        &DraftContent {
+            format: DraftFormat::Plain,
+            ..content("b@x", "Plain", body)
+        },
+        vec![],
+        "new@a",
+        &ReplyContext::default(),
+        1_800_000_000,
+    )
+    .unwrap();
+    let message = MessageParser::new().parse(&raw).unwrap();
+    assert_eq!(message.parts.len(), 1);
+    let mime = message.parts[0].content_type().unwrap();
+    assert_eq!(mime.ctype(), "text");
+    assert_eq!(mime.subtype(), Some("plain"));
+    assert_eq!(mime.attribute("format"), None);
+    assert_eq!(
+        message
+            .body_text(0)
+            .unwrap()
+            .replace("\r\n", "\n")
+            .trim_end_matches('\n'),
+        body
+    );
+}
+
+#[test]
+fn plain_replies_keep_reply_headers_and_attachments() {
+    let mut original = b"References: <first@x>\r\n".to_vec();
+    original.extend(raw(
+        "orig@x",
+        "b@x",
+        "Tue, 3 Nov 2026 10:00:00 +0000",
+        "Lunch",
+        "?",
+    ));
+    let reply = ReplyContext::of("orig@x", &original);
+    let file = b"notes".to_vec();
+    let raw = build_message(
+        &a_x(),
+        &DraftContent {
+            format: DraftFormat::Plain,
+            ..content("b@x", "Re: Lunch", "> Lunch at noon?")
+        },
+        vec![File {
+            name: "notes.txt".into(),
+            mime: "text/plain".into(),
+            content: file.clone(),
+        }],
+        "new@a",
+        &reply,
+        1_800_000_000,
+    )
+    .unwrap();
+    let message = MessageParser::new().parse(&raw).unwrap();
+    assert_eq!(message.in_reply_to().as_text(), Some("orig@x"));
+    assert_eq!(
+        message.references().as_text_list().unwrap(),
+        ["first@x", "orig@x"]
+    );
+    assert_eq!(message.body_text(0).unwrap().trim_end(), "> Lunch at noon?");
+    assert!(!message
+        .parts
+        .iter()
+        .any(|part| part.content_type().unwrap().subtype() == Some("html")));
+    let attachments = crate::parse::attachments(&raw);
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].name.as_deref(), Some("notes.txt"));
+    assert_eq!(crate::parse::attachment(&raw, 0).unwrap().2, file);
 }
 
 /// Mail is from the draft's From, an identity's address as typed, under

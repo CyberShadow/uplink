@@ -283,6 +283,7 @@ export class MailStore {
         case 'todos_changed':
         case 'calendar_changed':
         case 'seen_changed':
+        case 'draft_format_changed':
         case 'draft_edited':
         case 'drafts_changed':
         case 'outbox_changed':

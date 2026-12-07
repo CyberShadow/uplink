@@ -4,7 +4,7 @@
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use uplink_protocol::{
-    compose::Failing,
+    compose::{DraftFormat, Failing},
     mail::{
         Conversation, Entry, EntryId, Identity, Label, LabelId, ListPosition, ListScope,
         ListingProgress, MailProvider, Member, MessageId, Sender,
@@ -22,6 +22,7 @@ pub struct ConfiguredAccount {
     pub address: String,
     /// `address`'s first (SPEC §3.2).
     pub identities: Vec<Identity>,
+    pub compose_format: DraftFormat,
     pub provider: MailProvider,
 }
 
@@ -88,6 +89,7 @@ pub fn accounts(
             id: account.id.clone(),
             address: account.address.clone(),
             identities: account.identities.clone(),
+            compose_format: account.compose_format,
             provider: account.provider,
             synced,
             listing,

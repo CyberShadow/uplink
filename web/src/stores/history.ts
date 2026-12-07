@@ -16,7 +16,7 @@ export const HISTORY_PAGE = 100
  * `null` if it edits none. */
 function edited(entry: LogEntry): string | null {
   for (const event of entry.events) {
-    if (event.type === 'draft_edited') return `draft ${event.draft}`
+    if (event.type === 'draft_edited' || event.type === 'draft_format_changed') return `draft ${event.draft}`
     if (event.type === 'room_draft_edited') return `room ${event.at.room} ${event.at.thread ?? ''}`
   }
   return null

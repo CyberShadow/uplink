@@ -107,8 +107,9 @@ function Shell() {
     goCalendar: () => route(calendarPath(defaultView(), today())),
     compose: async () => {
       const id = account()
-      if (!id) return
-      const draft = await drafts.create(id, EMPTY, null)
+      const chosen = mail.accounts.value?.find((a) => a.id === id)
+      if (!chosen) return
+      const draft = await drafts.create(chosen.id, { ...EMPTY, format: chosen.compose_format }, null)
       if (draft) route(composePath(draft))
     },
     search: () => enterRegion('search'),

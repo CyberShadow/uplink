@@ -72,6 +72,7 @@ export type Action =
   | 'replyAll'
   | 'forward'
   | 'send'
+  | 'toggleDraftFormat'
   | 'close'
   | 'up'
   | 'goHome'
@@ -209,6 +210,7 @@ export const KEYMAP: Binding[] = [
   { action: 'info', keys: ['m'], label: 'm', help: "The room's info and members, beside it; again, closes them (in a room)" },
   { action: 'replyAll', keys: ['a'], label: 'a', help: 'Reply all' },
   { action: 'forward', keys: ['f'], label: 'f', help: 'Forward' },
+  { action: 'toggleDraftFormat', keys: ['$mod+Shift+Digit7'], label: `${MOD}+Shift+7`, help: 'Switch between plain text and HTML (also while editing the body)' },
   { action: 'send', keys: ['$mod+Enter'], label: `${MOD}+Enter`, help: 'Send (in compose; in an event: save it)' },
   { action: 'close', keys: ['Escape'], label: 'Esc', help: 'Close compose (the draft is kept), or an event unsaved' },
   {
@@ -345,8 +347,9 @@ const PAGE = 0.875
  * fields (but for presses with Ctrl, Cmd or Alt held): `focus`, on the
  * window too, while the focus is within it, as a list's keys for its
  * row that has the focus; or `within`, on its own keydowns, where fields
- * count too. */
-export type Where = { focus: RefObject<HTMLElement> } | { within: RefObject<HTMLElement> }
+ * count too. Capture lets single-press bindings take precedence over a
+ * child editor's keymap. */
+export type Where = { focus: RefObject<HTMLElement> } | { within: RefObject<HTMLElement>; capture?: true }
 
 /** Binds `actions` to their keys while the component is mounted, as
  * `where` says, or else on the window. The window's bindings, from every
@@ -360,6 +363,7 @@ export function useKeymap(actions: Actions, where?: Where) {
   const bound = Object.keys(actions).sort().join()
   const scope = where && 'focus' in where ? where.focus : null
   const within = where && 'within' in where ? where.within : null
+  const capture = where && 'within' in where && where.capture
   // Where its bindings rank: as of its first render, which comes after its
   // parent's, as its effects do not.
   const [rank] = useState(() => nextRank++)
@@ -387,16 +391,29 @@ export function useKeymap(actions: Actions, where?: Where) {
         windowBindings.splice(windowBindings.indexOf(bindings), 1)
       }
     }
+    const element = within.current!
+    if (capture) {
+      const handler = (event: KeyboardEvent) => {
+        if (event.key === undefined || event.isComposing) return
+        const binding = bindings.find((b) => b.presses.length === 1 && matchKeybindingPress(event, b.presses[0]))
+        if (!binding) return
+        // Keep the child editor from handling the shortcut, even on repeat.
+        event.stopPropagation()
+        if (!event.repeat || binding.repeats) binding.fire(event)
+        else event.preventDefault()
+      }
+      element.addEventListener('keydown', handler, true)
+      return () => element.removeEventListener('keydown', handler, true)
+    }
     const handler = sequences(
       () => [bindings],
       null,
       null,
       (event) => event.isComposing,
     )
-    const element = within.current!
     element.addEventListener('keydown', handler)
     return () => element.removeEventListener('keydown', handler)
-  }, [bound, scope, within, rank])
+  }, [bound, scope, within, capture, rank])
 }
 
 /** A binding's keys, parsed, as bound by a component. */

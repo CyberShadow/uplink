@@ -48,6 +48,7 @@ impl Setup {
             address: "alice@example.com".into(),
             name: None,
             identities: vec![],
+            compose_format: Default::default(),
             oauth: M365OAuthConfig {
                 client_id: "uplink-test".into(),
                 authority: format!("{base}/common"),

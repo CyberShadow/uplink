@@ -167,6 +167,7 @@ function isResendable(body: ClientRequest): boolean {
     case 'subscribe':
     case 'extend':
     case 'unsubscribe':
+    case 'set_draft_format':
     case 'undo':
     case 'modify_labels':
     case 'act_on_conversations':

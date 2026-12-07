@@ -404,7 +404,7 @@ def read(page):
     """Opens the second message, then goes back."""
     page.keyboard.press("j")
     page.keyboard.press("Enter")
-    expect(page.get_by_role("article")).to_contain_text("quixotic")
+    expect(page.frame_locator("iframe[title='Message body']").locator("body")).to_contain_text("quixotic")
     page.screenshot(path=f"{SHOTS}/message.png")
     page.emulate_media(color_scheme="dark")
     page.screenshot(path=f"{SHOTS}/message-dark.png")
@@ -473,7 +473,7 @@ def reply(page):
     page.keyboard.press("Enter")
     expect(page.get_by_role("listbox", name="Messages").get_by_role("option")).to_have_count(1)
     page.keyboard.press("Enter")
-    expect(page.get_by_role("article")).to_contain_text("quixotic")
+    expect(page.frame_locator("iframe[title='Message body']").locator("body")).to_contain_text("quixotic")
     page.keyboard.press("r")
     expect(page.get_by_role("textbox", name="Subject")).to_have_value("Re: Lunch on Friday")
     # Writing starts in the body, above the quote.
@@ -638,6 +638,8 @@ def tabs(page):
     subject = page.get_by_role("textbox", name="Subject")
     expect(subject).to_be_visible()
     other = page.context.new_page()
+    # Exercise the macOS key mapping in the second tab.
+    other.add_init_script("Object.defineProperty(navigator, 'platform', { value: 'MacIntel' })")
     errors = []
     other.on("console", lambda m: m.type in ("error", "warning") and errors.append(f"{m.text} at {m.location['url']}"))
     other.on("pageerror", lambda e: errors.append(str(e)))
@@ -662,6 +664,59 @@ def tabs(page):
         expect(p.get_by_label("Body")).to_have_text("Typed in the other tab, and more")
         expect(p.get_by_text("Saved")).to_be_visible()
     page.screenshot(path=f"{SHOTS}/compose-tabs.png")
+
+    # A format switch and subsequent plain-text edits reach the other tab.
+    expect(page.get_by_role("button", name="Switch to plain text")).to_be_visible()
+    other_subject.focus()
+    rich = body.locator(".ProseMirror")
+    original_html = "<p>Typed in the other tab, and more</p>"
+    expect(rich.locator(":scope > p")).to_have_text("Typed in the other tab, and more")
+    assert rich.inner_html() == original_html
+    rich.press("Control+Shift+7")
+    plain_body = page.get_by_role("textbox", name="Body")
+    other_plain_body = other.get_by_role("textbox", name="Body")
+    for box in [plain_body, other_plain_body]:
+        expect(box).to_have_value(re.compile(r"^Typed in the other tab, and more\s*$"))
+
+    expect(other_subject).to_be_focused()
+
+    # Undo the shortcut's conversion. TipTap must not have made a list.
+    page.get_by_role("status").get_by_role("button", name="Undo").click()
+    for restored in [rich, other_body.locator(".ProseMirror")]:
+        expect(restored.locator(":scope > p")).to_have_text("Typed in the other tab, and more")
+        assert restored.inner_html() == original_html
+
+    other_body.locator(".ProseMirror").press("Meta+Shift+7")
+    expect(plain_body).to_have_value(re.compile(r"^Typed in the other tab, and more\s*$"))
+
+    literal = "  Typed in the other tab,    and more\n\t<b>literal</b> & text  "
+    other_plain_body.fill(literal)
+    expect(plain_body).to_have_value(literal)
+    expect(other.get_by_text("Saved")).to_be_visible()
+
+    other_plain_body.focus()
+    page.get_by_role("button", name="Switch to HTML").click()
+    for p in [page, other]:
+        expect(p.get_by_label("Body").locator(".ProseMirror")).to_contain_text("<b>literal</b> & text")
+
+    expect(other.get_by_label("Body").locator(".ProseMirror")).to_be_focused()
+
+    page.get_by_role("button", name="Switch to plain text").focus()
+    page.keyboard.press("z")
+    for box in [plain_body, other_plain_body]:
+        expect(box).to_have_value(literal)
+    # Reconvert, then edit through TipTap and check the reserialized
+    # HTML in the other tab. Its text must keep the original spacing.
+    page.get_by_role("button", name="Switch to HTML").click()
+    rich = page.get_by_label("Body").locator(".ProseMirror")
+    rich.press("Control+End")
+    page.keyboard.type("!")
+    rendered = other.get_by_label("Body").locator(".ProseMirror")
+    expect(rendered).to_contain_text("text !")
+    assert rendered.evaluate("(el) => el.innerText.replaceAll(String.fromCharCode(160), ' ')") == (
+        literal.replace("\t", "    ") + "!"
+    )
+    expect(page.get_by_text("Saved")).to_be_visible()
     assert not errors, errors
     return {"draft": page.url.rsplit("/", 1)[1]}
 

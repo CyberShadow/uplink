@@ -20,7 +20,7 @@ use mail_builder::{
     headers::{address::Address, message_id::MessageId as MessageIdHeader},
     MessageBuilder,
 };
-use mail_parser::{HeaderName, MessageParser};
+use mail_parser::{decoders::html::html_to_text, HeaderName, MessageParser};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -29,7 +29,8 @@ use std::{
 use uplink_protocol::{
     compose::{
         BlobId, Draft, DraftAttachment, DraftAttachmentId, DraftContent, DraftEdited, DraftField,
-        DraftId, DraftsChanged, OutboxId, OutboxItem, SendState, Splice,
+        DraftFormat, DraftFormatChanged, DraftId, DraftsChanged, OutboxId, OutboxItem, SendState,
+        Splice,
     },
     mail::{Identity, MessageId},
     ServerEvent,
@@ -42,6 +43,7 @@ pub fn register(registry: &mut Registry) {
     registry.register::<PutDraft>();
     registry.register::<DeleteDraft>();
     registry.register::<EditDraft>();
+    registry.register::<SetDraftFormat>();
     registry.register::<AttachToDraft>();
     registry.register::<DetachFromDraft>();
     registry.register::<SendDraft>();
@@ -52,7 +54,7 @@ pub fn register(registry: &mut Registry) {
 // ── drafts ────────────────────────────────────────────────────────────────
 
 const DRAFT_COLUMNS: &str = "id, account_id, revision, to_addrs, cc_addrs, bcc_addrs, subject,
-                             body_html, in_reply_to, updated_at, from_addr";
+                             body, in_reply_to, updated_at, from_addr, format, format_revision";
 
 /// The draft, without its attachments.
 fn draft_row(r: &Row) -> uplink_storage::rusqlite::Result<Draft> {
@@ -60,6 +62,7 @@ fn draft_row(r: &Row) -> uplink_storage::rusqlite::Result<Draft> {
         id: DraftId(r.get(0)?),
         account: r.get(1)?,
         revision: r.get(2)?,
+        format_revision: r.get(12)?,
         content: DraftContent {
             from: r.get(10)?,
             to: r.get(3)?,
@@ -67,6 +70,11 @@ fn draft_row(r: &Row) -> uplink_storage::rusqlite::Result<Draft> {
             bcc: r.get(5)?,
             subject: r.get(6)?,
             body: r.get(7)?,
+            format: match r.get_ref(11)?.as_str()? {
+                "html" => DraftFormat::Html,
+                "plain" => DraftFormat::Plain,
+                _ => unreachable!("draft format is constrained by the schema"),
+            },
         },
         attachments: vec![],
         in_reply_to: r.get::<_, Option<i64>>(8)?.map(MessageId),
@@ -122,7 +130,7 @@ fn insert_draft(tx: &Transaction, draft: &Draft) -> Result<()> {
     let inserted = tx.execute(
         &format!(
             "INSERT INTO draft ({DRAFT_COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT (id) DO NOTHING"
         ),
         params![
@@ -137,6 +145,8 @@ fn insert_draft(tx: &Transaction, draft: &Draft) -> Result<()> {
             draft.in_reply_to.map(|m| m.0),
             draft.updated_at,
             c.from,
+            format_name(c.format),
+            draft.format_revision,
         ],
     )?;
     if inserted == 0 {
@@ -195,6 +205,8 @@ pub struct PutDraft {
     pub id: DraftId,
     pub account: String,
     pub revision: i64,
+    #[serde(default)]
+    pub format_revision: i64,
     pub content: DraftContent,
     pub attachments: Vec<DraftAttachment>,
     pub in_reply_to: Option<MessageId>,
@@ -206,6 +218,7 @@ impl PutDraft {
             id: draft.id,
             account: draft.account,
             revision: draft.revision,
+            format_revision: draft.format_revision,
             content: draft.content,
             attachments: draft.attachments,
             in_reply_to: draft.in_reply_to,
@@ -222,6 +235,7 @@ impl Op for PutDraft {
             id: self.id,
             account: self.account,
             revision: self.revision,
+            format_revision: self.format_revision,
             content: self.content,
             attachments: self.attachments,
             in_reply_to: self.in_reply_to,
@@ -259,13 +273,15 @@ impl Op for DeleteDraft {
 
 /// Applies `splice` to `field` of a draft at `revision`. Inverses, which
 /// undo applies to whatever revision the draft has reached, have no
-/// revision; they check only that the text they remove is where they
-/// expect it.
+/// revision. They check that the text they remove is where they expect
+/// it and, for the body, that its format revision has not changed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EditDraft {
     pub id: DraftId,
     pub revision: Option<i64>,
+    #[serde(default)]
+    pub format_revision: i64,
     pub field: DraftField,
     pub splice: Splice,
 }
@@ -283,6 +299,12 @@ impl Op for EditDraft {
                 )));
             }
         }
+        if self.revision.is_none()
+            && self.field == DraftField::Body
+            && self.format_revision != draft.format_revision
+        {
+            bail!(Conflict("the draft's format changed".into()));
+        }
         let c = &mut draft.content;
         let (column, text) = match self.field {
             DraftField::From => ("from_addr", &mut c.from),
@@ -290,7 +312,7 @@ impl Op for EditDraft {
             DraftField::Cc => ("cc_addrs", &mut c.cc),
             DraftField::Bcc => ("bcc_addrs", &mut c.bcc),
             DraftField::Subject => ("subject", &mut c.subject),
-            DraftField::Body => ("body_html", &mut c.body),
+            DraftField::Body => ("body", &mut c.body),
         };
         *text = self
             .splice
@@ -308,6 +330,7 @@ impl Op for EditDraft {
             inverse: Inverse::of(&EditDraft {
                 id: self.id.clone(),
                 revision: None,
+                format_revision: draft.format_revision,
                 field: self.field,
                 splice: self.splice.inverse(),
             }),
@@ -316,6 +339,143 @@ impl Op for EditDraft {
                 revision,
                 field: self.field,
                 splice: self.splice,
+            })],
+        })
+    }
+}
+
+fn plain_to_html(body: &str) -> String {
+    let mut html = String::new();
+    let body = body.replace('\t', "    ");
+    for paragraph in body.split("\n\n") {
+        html.push_str("<p>");
+        let mut chars = paragraph.chars().peekable();
+        // TipTap collapses ordinary whitespace on parse. Keep a break
+        // opportunity inside runs while protecting spaces at line edges.
+        let mut protect_space = true;
+        while let Some(c) = chars.next() {
+            match c {
+                ' ' if protect_space || matches!(chars.peek(), None | Some('\n')) => {
+                    html.push_str("&nbsp;");
+                    protect_space = false;
+                    continue;
+                }
+                '\n' => html.push_str("<br>"),
+                '&' => html.push_str("&amp;"),
+                '<' => html.push_str("&lt;"),
+                '>' => html.push_str("&gt;"),
+                _ => html.push(c),
+            }
+            protect_space = c == ' ' || c == '\n';
+        }
+        html.push_str("</p>");
+    }
+    html
+}
+
+fn format_name(format: DraftFormat) -> &'static str {
+    match format {
+        DraftFormat::Html => "html",
+        DraftFormat::Plain => "plain",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetDraftFormat {
+    id: DraftId,
+    format: DraftFormat,
+    change: FormatChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum FormatChange {
+    Convert {
+        revision: i64,
+    },
+    Restore {
+        format_revision: i64,
+        expected: String,
+        body: String,
+    },
+}
+
+impl SetDraftFormat {
+    pub fn convert(id: DraftId, revision: i64, format: DraftFormat) -> Self {
+        Self {
+            id,
+            format,
+            change: FormatChange::Convert { revision },
+        }
+    }
+}
+
+impl Op for SetDraftFormat {
+    const KIND: &'static str = "draft.set_format";
+
+    fn apply(self, tx: &Transaction) -> Result<Applied> {
+        let draft = existing_draft(tx, &self.id)?;
+        let content = draft.content;
+        if content.format == self.format {
+            bail!(Conflict("the draft is already in this format".into()));
+        }
+        let body = match self.change {
+            FormatChange::Convert { revision } => {
+                if revision != draft.revision {
+                    bail!(Conflict(format!(
+                        "the draft is at revision {}, not {revision}",
+                        draft.revision
+                    )));
+                }
+                match self.format {
+                    DraftFormat::Plain => html_to_text(&ammonia::clean(&content.body)),
+                    DraftFormat::Html => plain_to_html(&content.body),
+                }
+            }
+            FormatChange::Restore {
+                format_revision,
+                expected,
+                body,
+            } => {
+                if format_revision != draft.format_revision {
+                    bail!(Conflict("the draft's format changed".into()));
+                }
+                if expected != content.body {
+                    bail!(Conflict("the draft's text changed".into()));
+                }
+                body
+            }
+        };
+        let revision = draft.revision + 1;
+        tx.execute(
+            "UPDATE draft SET format = ?1, body = ?2, revision = ?3,
+             format_revision = ?3, updated_at = ?4 WHERE id = ?5",
+            params![
+                format_name(self.format),
+                body,
+                revision,
+                now_ms(),
+                self.id.0
+            ],
+        )?;
+        let description = format!("Changed format of draft {}", title(&content));
+        Ok(Applied {
+            description,
+            inverse: Inverse::of(&SetDraftFormat {
+                id: self.id.clone(),
+                format: content.format,
+                change: FormatChange::Restore {
+                    format_revision: revision,
+                    expected: body.clone(),
+                    body: content.body,
+                },
+            }),
+            events: vec![ServerEvent::DraftFormatChanged(DraftFormatChanged {
+                draft: self.id,
+                revision,
+                format: self.format,
+                body,
             })],
         })
     }
@@ -1141,8 +1301,6 @@ pub fn build_message(
             .map(|(name, addr)| Address::new_address(name, addr))
             .collect::<Vec<_>>()
     });
-    let html = ammonia::clean(&draft.body);
-    let text = mail_parser::decoders::html::html_to_text(&html);
     let mut message = MessageBuilder::new()
         .from(Address::new_address(
             from.name.clone(),
@@ -1150,9 +1308,15 @@ pub fn build_message(
         ))
         .subject(draft.subject.clone())
         .message_id(message_id.to_owned())
-        .date(date)
-        .html_body(html)
-        .text_body(text);
+        .date(date);
+    message = match draft.format {
+        DraftFormat::Html => {
+            let html = ammonia::clean(&draft.body);
+            let text = html_to_text(&html);
+            message.html_body(html).text_body(text)
+        }
+        DraftFormat::Plain => message.text_body(draft.body.clone()),
+    };
     if !to.is_empty() {
         message = message.to(Address::new_list(to));
     }

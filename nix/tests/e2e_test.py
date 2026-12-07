@@ -2,6 +2,7 @@
 # Conduit (SPEC §15.10 `e2e`). gmail-machine.nix prepends gmail_helpers.py.
 
 import email
+import html
 
 
 def ui(step):
@@ -64,8 +65,8 @@ machine.succeed("grep -q 'Skipped: the device is not verified' /tmp/pair.log")
 token = provider_token()
 gmail(token, "POST", "/labels", {"name": "Projects"})
 deliver(token, "Quarterly report", "Numbers are up this quarter.", date="Mon, 2 Nov 2026 09:00:00 +0000")
-deliver(token, "Lunch on Friday", "Shall we try the quixotic place downtown?",
-        sender="Carol <carol@example.net>", date="Tue, 3 Nov 2026 12:30:00 +0000")
+deliver(token, "Lunch on Friday", "<p>Shall we try the quixotic place downtown?</p>",
+        sender="Carol <carol@example.net>", date="Tue, 3 Nov 2026 12:30:00 +0000", content_type="text/html; charset=utf-8")
 deliver(token, "Deploy window", "The deploy window moves to Thursday.",
         sender="Dave <dave@example.com>", date="Wed, 4 Nov 2026 16:45:00 +0000")
 start_uplink()
@@ -213,12 +214,15 @@ with subtest("a file attached to a message downloads"):
     assert files == {"figures.pdf": b"%PDF-1.4 figures", "notes.txt": b"Notes on the figures"}, files
     assert forward["To"] == "<carol@example.net>", forward["To"]
 
-with subtest("a draft written in two tabs at once keeps both tabs' text"):
+with subtest("two tabs share draft edits, format switches, and format undo"):
     draft = ui("tabs")["draft"]
     row = machine.succeed(
-        f"sqlite3 {STATE}/db/uplink.sqlite \"SELECT subject, body_html FROM draft WHERE id = '{draft}'\""
+        f"sqlite3 {STATE}/db/uplink.sqlite \"SELECT subject, format, body FROM draft WHERE id = '{draft}'\""
     ).strip()
-    assert row == "Plans for Friday|<p>Typed in the other tab, and more</p>", row
+    assert html.unescape(row).replace("\xa0", " ") == (
+        "Plans for Friday|html|<p>  Typed in the other tab,    and more"
+        "<br>    <b>literal</b> & text  !</p>"
+    ), row
 
 with subtest("what is written to a room and not sent is its draft, in every tab"):
     ui("room_draft")

@@ -24,6 +24,7 @@ export type Content<F extends string> = Readonly<Record<F, string>>
 /** A text as the server has it, at a revision. */
 export interface Revised<F extends string> {
   readonly revision: number
+  readonly format_revision?: number
   readonly content: Content<F>
 }
 
@@ -35,6 +36,7 @@ export type EditOutcome = 'applied' | 'conflict' | 'gone'
 export interface Edited<F extends string> {
   /** Its fields, in the order saved. */
   readonly fields: readonly F[]
+  readonly resetOnFormatChange?: F
   /** As the server has it now (read reactively): `undefined` while that
    * is not known, `null` once it is gone. */
   server(): Revised<F> | null | undefined
@@ -48,6 +50,7 @@ export type Rebased<F extends string> = (field: F, from: string, to: string) => 
 interface InFlight<F extends string> {
   field: F
   revision: number
+  formatRevision: number | undefined
   splice: Splice
 }
 
@@ -56,6 +59,7 @@ export class EditSession<F extends string> {
   readonly content: Signal<Content<F>>
   readonly state = signal<SessionState>('saved')
   readonly error = signal<string | null>(null)
+  readonly notice = signal<string | null>(null)
   /** Called when a rebase changes the text as typed, so that editors can
    * update and keep the caret in place. */
   onRebase: Rebased<F> | null = null
@@ -64,7 +68,7 @@ export class EditSession<F extends string> {
   private base: Revised<F>
   private inFlight: InFlight<F> | null = null
   private timer: ReturnType<typeof setTimeout> | undefined
-  private settled: (() => void)[] = []
+  private settled: ((saved: boolean) => void)[] = []
 
   /** Of `edited`, which the server's is known of. */
   constructor(private readonly edited: Edited<F>) {
@@ -87,11 +91,12 @@ export class EditSession<F extends string> {
     this.timer = setTimeout(() => this.save(), SAVE_DELAY_MS)
   }
 
-  /** Saves what is typed now; resolves once all of it is saved. */
-  flush(): Promise<void> {
+  /** Saves what is typed now. False if pending edits could not be saved. */
+  flush(): Promise<boolean> {
     clearTimeout(this.timer)
-    if (this.state.value !== 'unsaved') return Promise.resolve()
-    const settled = new Promise<void>((resolve) => this.settled.push(resolve))
+    const state = this.state.value
+    if (state !== 'unsaved') return Promise.resolve(state === 'saved')
+    const settled = new Promise<boolean>((resolve) => this.settled.push(resolve))
     this.save()
     return settled
   }
@@ -99,14 +104,16 @@ export class EditSession<F extends string> {
   /** The server's text changed (or went). */
   private reconcile(server: Revised<F> | null) {
     if (!server) {
+      this.inFlight = null
       this.state.value = 'gone'
       clearTimeout(this.timer)
-      this.settle()
+      this.settle(false)
       return
     }
     if (server.revision === this.base.revision) return
     const ours = this.inFlight
-    if (ours && server.revision === ours.revision + 1 && this.isOurs(server, ours)) {
+    const formatChanged = server.format_revision !== this.base.format_revision
+    if (!formatChanged && ours && server.revision === ours.revision + 1 && this.isOurs(server, ours)) {
       // Our own edit: the text as typed has it already.
       this.inFlight = null
     } else {
@@ -114,6 +121,15 @@ export class EditSession<F extends string> {
       const content: Record<F, string> = { ...this.content.value }
       for (const field of this.edited.fields) {
         const from = content[field]
+        if (formatChanged && field === this.edited.resetOnFormatChange) {
+          const savingBody = ours?.field === field && ours.formatRevision === this.base.format_revision
+          if (from !== this.base.content[field] || savingBody) {
+            this.notice.value = 'Unsaved body edits were discarded because the draft format changed.'
+            this.settle(false)
+          }
+          content[field] = server.content[field]
+          continue
+        }
         const to = rebase(this.base.content[field], from, server.content[field])
         if (to === from) continue
         content[field] = to
@@ -139,30 +155,32 @@ export class EditSession<F extends string> {
     const field = this.edited.fields.find((f) => this.content.value[f] !== this.base.content[f])
     if (!field) return this.update()
     const splice = diff(this.base.content[field], this.content.value[field])!
-    const ours = { field, revision: this.base.revision, splice }
+    const ours = { field, revision: this.base.revision, formatRevision: this.base.format_revision, splice }
     this.inFlight = ours
     let outcome
     try {
       outcome = await this.edited.edit(ours.revision, field, splice)
+      if (outcome === 'applied' && this.inFlight === ours) {
+        throw new Error('edit applied without its entry')
+      }
     } catch (error) {
-      this.error.value = (error as Error).message
-      // Unsaved; the next change tries again.
-      if (this.inFlight === ours) this.inFlight = null
+      if (field !== this.edited.resetOnFormatChange || ours.formatRevision === this.base.format_revision) {
+        this.error.value = (error as Error).message
+        // Keep unsaved text for the next edit or flush.
+        if (this.inFlight === ours) this.inFlight = null
+        this.settle(false)
+        this.update()
+        return
+      }
+      // The format change already reported discarding this body edit.
+      outcome = 'conflict'
+    }
+    if (outcome === 'gone') {
+      this.reconcile(null)
       return
     }
-    switch (outcome) {
-      case 'applied':
-        // Its entry came first and settled it.
-        if (this.inFlight === ours) throw new Error('edit applied without its entry')
-        break
-      case 'conflict':
-        // Rebased already, by the entry that made it stale.
-        if (this.inFlight === ours) this.inFlight = null
-        break
-      case 'gone':
-        this.inFlight = null
-        return
-    }
+    // A conflict has already been rebased by the entry that made it stale.
+    if (this.inFlight === ours) this.inFlight = null
     this.save()
   }
 
@@ -170,10 +188,10 @@ export class EditSession<F extends string> {
     if (this.state.value === 'gone') return
     const saved = !this.inFlight && this.edited.fields.every((f) => this.content.value[f] === this.base.content[f])
     this.state.value = saved ? 'saved' : 'unsaved'
-    if (saved) this.settle()
+    if (saved) this.settle(true)
   }
 
-  private settle() {
-    for (const resolve of this.settled.splice(0)) resolve()
+  private settle(saved: boolean) {
+    for (const resolve of this.settled.splice(0)) resolve(saved)
   }
 }

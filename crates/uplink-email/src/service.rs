@@ -4,7 +4,7 @@ use crate::{
     actions,
     compose::{
         self, AttachToDraft, CancelSend, DeleteDraft, DetachFromDraft, EditDraft, KeepSent,
-        PutDraft, SendDraft,
+        PutDraft, SendDraft, SetDraftFormat,
     },
     image_rules::{self, AlwaysShowImages},
     mailbox::{LabelChange, SetLabels},
@@ -20,8 +20,8 @@ use std::{
 };
 use uplink_protocol::{
     compose::{
-        BlobId, DraftAttachmentId, DraftContent, DraftField, DraftId, OutboxId, Splice,
-        UploadedBlob,
+        BlobId, DraftAttachmentId, DraftContent, DraftField, DraftFormat, DraftId, OutboxId,
+        Splice, UploadedBlob,
     },
     mail::{
         ConversationAction, EntryId, ImageRule, LabelId, ListPosition, MessageContent, MessageId,
@@ -350,6 +350,7 @@ impl Mail {
                 id,
                 account,
                 revision: 0,
+                format_revision: 0,
                 content,
                 attachments: vec![],
                 in_reply_to,
@@ -368,9 +369,21 @@ impl Mail {
             .answer(EditDraft {
                 id: draft,
                 revision: Some(revision),
+                format_revision: 0,
                 field,
                 splice,
             })
+            .await
+    }
+
+    pub async fn set_draft_format(
+        &self,
+        draft: DraftId,
+        revision: i64,
+        format: DraftFormat,
+    ) -> Response {
+        self.dispatcher
+            .answer(SetDraftFormat::convert(draft, revision, format))
             .await
     }
 

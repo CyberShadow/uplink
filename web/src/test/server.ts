@@ -2,6 +2,7 @@
 // the store and view tests. Like the real server, it delivers an op's log
 // entry before the op's response (SPEC §5.4).
 
+import { EMPTY } from '../compose/reply'
 import type { Blobs } from '../blobs'
 import type { Requester, Subscriber, Subscription, UnseenListener, WindowListener } from '../connection'
 import { RequestError } from '../connection'
@@ -27,6 +28,7 @@ import type {
   Failing,
   PendingChanges,
   DraftField,
+  DraftFormat,
   RoomBox,
   RoomDraft,
   Splice,
@@ -45,7 +47,6 @@ import type {
   Listed,
   ListScope,
   ListingProgress,
-  MailProvider,
   LogEntry,
   MatrixAccount,
   MatrixSecurity,
@@ -211,6 +212,7 @@ function mayChangeLists(event: ServerEvent): boolean {
       return true
     case 'image_rule_changed':
     case 'account_changed':
+    case 'draft_format_changed':
     case 'draft_edited':
     case 'drafts_changed':
     case 'outbox_changed':
@@ -226,7 +228,7 @@ const boxKey = (at: RoomBox) => `${at.room} ${at.thread ?? ''}`
 export class FakeServer implements Requester, Subscriber, Blobs {
   readonly requests: ClientRequest[] = []
   private client!: Client
-  private accounts: { id: string; address: string; identities: Identity[]; provider: MailProvider; labels: Label[] }[] = []
+  private accounts: Pick<Account, 'id' | 'address' | 'identities' | 'provider' | 'labels' | 'compose_format'>[] = []
   private entries: Entry[] = []
   private log: LogEntry[] = []
   private undoable = new Map<number, Undoable>()
@@ -317,15 +319,24 @@ export class FakeServer implements Requester, Subscriber, Blobs {
     this.editDraft(draft, this.drafts.get(draft)!.revision, field, splice)
   }
 
+  formatElsewhere(id: string, format: DraftFormat, body: string): number {
+    const draft = this.drafts.get(id)!
+    const revision = draft.revision + 1
+    this.drafts.set(id, { ...draft, revision, format_revision: revision, content: { ...draft.content, format, body } })
+    return this.commit({ type: 'user' }, 'Changed draft format', [
+      { type: 'draft_format_changed', draft: id, revision, format, body },
+    ])
+  }
+
   /** A Gmail account, of address `<id>@example.com` and the `identities`
    * after it. */
-  addAccount(id: string, userLabels: string[] = [], identities: Identity[] = []) {
+  addAccount(id: string, userLabels: string[] = [], identities: Identity[] = [], compose_format: DraftFormat = 'html') {
     const labels = [
       ...SYSTEM.map((external) => this.label(external, external, true)),
       ...userLabels.map((name, i) => this.label(`Label_${i + 1}`, name, false)),
     ]
     const address = `${id}@example.com`
-    this.accounts.push({ id, address, identities: [{ address, name: null }, ...identities], provider: 'gmail', labels })
+    this.accounts.push({ id, address, identities: [{ address, name: null }, ...identities], provider: 'gmail', labels, compose_format })
   }
 
   /** A Microsoft 365 account: folders, of which an entry is in one, and
@@ -338,7 +349,7 @@ export class FakeServer implements Requester, Subscriber, Blobs {
       ...categories.map((name) => this.label(`cat:${name}`, name, false)),
     ]
     const address = `${id}@example.com`
-    this.accounts.push({ id, address, identities: [{ address, name: null }], provider: 'm365', labels })
+    this.accounts.push({ id, address, identities: [{ address, name: null }], provider: 'm365', labels, compose_format: 'html' })
   }
 
   private label(external_id: string, name: string, system: boolean, kind: LabelKind = 'tag'): Label {
@@ -750,8 +761,8 @@ export class FakeServer implements Requester, Subscriber, Blobs {
 
   /** Mail the provider sent though cancelled meanwhile (SPEC §6.7). */
   sentThoughCancelled(account: string, subject: string) {
-    const content = { from: '', to: 'bob@example.org', cc: '', bcc: '', subject, body: '' }
-    const draft = { id: `sent-${this.nextOutbox}`, account, content, attachments: [], in_reply_to: null, revision: 0, updated_at: 0 }
+    const content = { ...EMPTY, to: 'bob@example.org', subject }
+    const draft = { id: `sent-${this.nextOutbox}`, account, content, attachments: [], in_reply_to: null, revision: 0, format_revision: 0, updated_at: 0 }
     this.outbox.push({ id: this.nextOutbox++, account, draft, state: 'sent', wanted: false, error: null, not_before: 0 })
     this.observe(account, [{ type: 'outbox_changed', accounts: [account] }])
   }
@@ -1369,11 +1380,13 @@ export class FakeServer implements Requester, Subscriber, Blobs {
       case 'create_draft': {
         if (this.drafts.has(body.id)) throw new RequestError({ code: 'conflict', message: 'exists' })
         const { id, account, content, in_reply_to } = body
-        this.drafts.set(id, { id, account, content, attachments: [], in_reply_to, revision: 0, updated_at: Date.now() })
+        this.drafts.set(id, { id, account, content, attachments: [], in_reply_to, revision: 0, format_revision: 0, updated_at: Date.now() })
         return this.dispatched('Saved draft', [{ type: 'drafts_changed', drafts: [id] }])
       }
       case 'edit_draft':
         return { type: 'dispatched', tx_log_id: this.editDraft(body.draft, body.revision, body.field, body.splice) }
+      case 'set_draft_format':
+        throw new Error('format conversion requires the real server')
       case 'attach_to_draft': {
         const draft = this.drafts.get(body.draft)!
         const attachment = {
@@ -2381,6 +2394,7 @@ export class FakeServer implements Requester, Subscriber, Blobs {
         id: account.id,
         address: account.address,
         identities: account.identities,
+        compose_format: account.compose_format,
         provider: account.provider,
         synced: !this.syncing.has(account.id),
         listing: this.syncing.get(account.id) ?? null,

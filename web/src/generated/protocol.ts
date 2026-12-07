@@ -268,7 +268,7 @@ export type ClientRequest = { "type": "undo", tx_log_id: TxLogId, } | { "type": 
 /**
  * Done by a view being shown (opening a conversation reads it).
  */
-shown: boolean, } | { "type": "count_conversations", query: string, } | { "type": "list_drafts" } | { "type": "create_draft", id: DraftId, account: string, content: DraftContent, in_reply_to: MessageId | null, } | { "type": "edit_draft", draft: DraftId, revision: number, field: DraftField, splice: Splice, } | { "type": "delete_draft", draft: DraftId, } | { "type": "attach_to_draft", draft: DraftId, blob: BlobId, name: string, mime: string, } | { "type": "detach_from_draft", draft: DraftId, attachment: DraftAttachmentId, } | { "type": "send_draft", draft: DraftId, } | { "type": "cancel_send", item: OutboxId, } | { "type": "keep_sent", item: OutboxId, } | { "type": "list_outbox" } | { "type": "keep_observed", account: string, op: TxLogId | null, } | { "type": "list_rooms" } | { "type": "list_timeline", room: RoomId, page: TimelinePage, limit: number, } | { "type": "fill_gap", room: RoomId, gap: GapId, } | { "type": "list_room_events", room: RoomId, events: Array<RoomEventId>, } | { "type": "list_edits", room: RoomId, event: RoomEventId, } | { "type": "edit_text", room: RoomId, event: RoomEventId, } | { "type": "list_image_packs", room: RoomId, } | { "type": "send_matrix_message", room: RoomId, key: string, content: MatrixContent, } | { "type": "list_room_drafts" } | { "type": "edit_room_draft", at: RoomBox, revision: number, splice: Splice, } | { "type": "set_room_draft_reply", at: RoomBox, reply_to: RoomEventId | null, } | { "type": "attach_to_room_draft", at: RoomBox, blob: BlobId, name: string, mime: string, } | { "type": "detach_from_room_draft", at: RoomBox, attachment: DraftAttachmentId, } | { "type": "cancel_matrix_send", item: MatrixSendId, } | { "type": "keep_matrix_sent", item: MatrixSendId, } | { "type": "attend", place: Place | null, } | { "type": "mark_room_read", room: RoomId, event: RoomEventId, 
+shown: boolean, } | { "type": "count_conversations", query: string, } | { "type": "list_drafts" } | { "type": "create_draft", id: DraftId, account: string, content: DraftContent, in_reply_to: MessageId | null, } | { "type": "edit_draft", draft: DraftId, revision: number, field: DraftField, splice: Splice, } | { "type": "set_draft_format", draft: DraftId, revision: number, format: DraftFormat, } | { "type": "delete_draft", draft: DraftId, } | { "type": "attach_to_draft", draft: DraftId, blob: BlobId, name: string, mime: string, } | { "type": "detach_from_draft", draft: DraftId, attachment: DraftAttachmentId, } | { "type": "send_draft", draft: DraftId, } | { "type": "cancel_send", item: OutboxId, } | { "type": "keep_sent", item: OutboxId, } | { "type": "list_outbox" } | { "type": "keep_observed", account: string, op: TxLogId | null, } | { "type": "list_rooms" } | { "type": "list_timeline", room: RoomId, page: TimelinePage, limit: number, } | { "type": "fill_gap", room: RoomId, gap: GapId, } | { "type": "list_room_events", room: RoomId, events: Array<RoomEventId>, } | { "type": "list_edits", room: RoomId, event: RoomEventId, } | { "type": "edit_text", room: RoomId, event: RoomEventId, } | { "type": "list_image_packs", room: RoomId, } | { "type": "send_matrix_message", room: RoomId, key: string, content: MatrixContent, } | { "type": "list_room_drafts" } | { "type": "edit_room_draft", at: RoomBox, revision: number, splice: Splice, } | { "type": "set_room_draft_reply", at: RoomBox, reply_to: RoomEventId | null, } | { "type": "attach_to_room_draft", at: RoomBox, blob: BlobId, name: string, mime: string, } | { "type": "detach_from_room_draft", at: RoomBox, attachment: DraftAttachmentId, } | { "type": "cancel_matrix_send", item: MatrixSendId, } | { "type": "keep_matrix_sent", item: MatrixSendId, } | { "type": "attend", place: Place | null, } | { "type": "mark_room_read", room: RoomId, event: RoomEventId, 
 /**
  * Done by the room being shown, as it is read.
  */
@@ -591,7 +591,7 @@ export type Source = { "type": "user" } | { "type": "account", id: string, };
  * rather than content, since they are stored in the log; clients query
  * what they display.
  */
-export type ServerEvent = { "type": "entries_added" } & EntriesAdded | { "type": "entries_removed" } & EntriesRemoved | { "type": "labels_changed" } & LabelsChanged | { "type": "label_list_changed" } & LabelListChanged | { "type": "account_changed" } & AccountChanged | { "type": "image_rule_changed" } & ImageRuleChanged | { "type": "draft_edited" } & DraftEdited | { "type": "drafts_changed" } & DraftsChanged | { "type": "outbox_changed" } & OutboxChanged | { "type": "rooms_changed" } & RoomsChanged | { "type": "timeline_added" } & TimelineAdded | { "type": "timeline_filled" } & TimelineFilled | { "type": "timeline_changed" } & TimelineChanged | { "type": "matrix_sends_changed" } & MatrixSendsChanged | { "type": "room_draft_edited" } & RoomDraftEdited | { "type": "room_drafts_changed" } & RoomDraftsChanged | { "type": "todos_changed" } & TodosChanged | { "type": "calendar_changed" } & CalendarChanged | { "type": "seen_changed" };
+export type ServerEvent = { "type": "entries_added" } & EntriesAdded | { "type": "entries_removed" } & EntriesRemoved | { "type": "labels_changed" } & LabelsChanged | { "type": "label_list_changed" } & LabelListChanged | { "type": "account_changed" } & AccountChanged | { "type": "image_rule_changed" } & ImageRuleChanged | { "type": "draft_edited" } & DraftEdited | { "type": "draft_format_changed" } & DraftFormatChanged | { "type": "drafts_changed" } & DraftsChanged | { "type": "outbox_changed" } & OutboxChanged | { "type": "rooms_changed" } & RoomsChanged | { "type": "timeline_added" } & TimelineAdded | { "type": "timeline_filled" } & TimelineFilled | { "type": "timeline_changed" } & TimelineChanged | { "type": "matrix_sends_changed" } & MatrixSendsChanged | { "type": "room_draft_edited" } & RoomDraftEdited | { "type": "room_drafts_changed" } & RoomDraftsChanged | { "type": "todos_changed" } & TodosChanged | { "type": "calendar_changed" } & CalendarChanged | { "type": "seen_changed" };
 
 export type MessageId = number;
 
@@ -604,7 +604,7 @@ export type Account = { id: string, address: string,
  * The addresses its mail is sent from, and that are the user's in its
  * mail (SPEC §3.2): `address` first, the default.
  */
-identities: Array<Identity>, provider: MailProvider, 
+identities: Array<Identity>, compose_format: DraftFormat, provider: MailProvider, 
 /**
  * Whether the first full sync has completed.
  */
@@ -832,6 +832,8 @@ export type DraftId = string;
 
 export type OutboxId = number;
 
+export type DraftFormat = "html" | "plain";
+
 export type DraftContent = { 
 /**
  * The address it is sent from, as typed: one of the account's
@@ -841,9 +843,9 @@ from: string,
 /**
  * Address lists as typed, e.g. `Bob <bob@example.com>, carol@example.com`.
  */
-to: string, cc: string, bcc: string, subject: string, 
+to: string, cc: string, bcc: string, subject: string, format: DraftFormat, 
 /**
- * HTML, as the editor produces it.
+ * The body as produced by the editor, in `format`.
  */
 body: string, };
 
@@ -914,7 +916,11 @@ account: string,
 /**
  * Number of edits applied since creation.
  */
-revision: number, content: DraftContent, 
+revision: number, 
+/**
+ * Revision of the last format change, or zero.
+ */
+format_revision: number, content: DraftContent, 
 /**
  * In the order attached. Not part of `content`: attaching and
  * detaching are ops of their own, and leave the revision as it is.
@@ -1060,6 +1066,11 @@ export type Refusal = { reason: string, entries: number, };
  * A draft's `field` changed by `splice`, making its revision `revision`.
  */
 export type DraftEdited = { draft: DraftId, revision: number, field: DraftField, splice: Splice, };
+
+/**
+ * A draft's format and body changed together.
+ */
+export type DraftFormatChanged = { draft: DraftId, revision: number, format: DraftFormat, body: string, };
 
 /**
  * Drafts were created or deleted.
@@ -1894,4 +1905,4 @@ export type CalendarChanged = { account: string, };
 export const ROOM_UNREAD_COUNTED = 1000
 
 /** Of these types: what `Hello` says the client speaks. */
-export const PROTOCOL_VERSION = "0607b16c6db1735b"
+export const PROTOCOL_VERSION = "d3d994187d09544c"

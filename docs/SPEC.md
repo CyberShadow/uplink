@@ -291,6 +291,7 @@ accounts:
   - id: alice-gmail
     kind: gmail
     address: alice@gmail.com
+    compose_format: plain           # any mail account: new drafts default to html
     # Any mail account: the name its mail is sent under (none, without
     # it), and the addresses it is also sent from, its identities: exact
     # ones, and domains, any address at which is one; each under `name`
@@ -866,7 +867,9 @@ CREATE TABLE draft (
   cc_addrs       TEXT NOT NULL,
   bcc_addrs      TEXT NOT NULL,
   subject        TEXT NOT NULL,
-  body_html      TEXT NOT NULL,             -- the editor's HTML
+  body           TEXT NOT NULL,             -- HTML or plain text
+  format         TEXT NOT NULL DEFAULT 'html' CHECK (format IN ('html', 'plain')),
+  format_revision INTEGER NOT NULL DEFAULT 0, -- revision of the last format change
   in_reply_to    INTEGER REFERENCES message(id),
   updated_at     INTEGER NOT NULL
 );
@@ -1109,7 +1112,8 @@ than it buffers is closed; the client reconnects and resumes.
   so what is unseen changed: what `dot` badges hold (§12.14) and windows
   of the unseen list, which are derived anew of it. Items are not of
   it, so windows of items are not checked again.
-- **Draft**: `DraftEdited { draft, revision, field, splice }` (§7.2), and
+- **Draft**: `DraftEdited { draft, revision, field, splice }` and
+  `DraftFormatChanged { draft, revision, format, body }` (§7.2), and
   `DraftsChanged { drafts }` when drafts are created or deleted.
 - **Outbox**: `OutboxChanged { accounts }` — something not yet reconciled
   in those accounts was added, changed state or went (§6.6); clients
@@ -1186,7 +1190,8 @@ than it buffers is closed; the client reconnects and resumes.
   scope), or every one a query lists, as a search does, when the op is
   done; `ModifyLabels { entries, add, remove }` changes labels of
   entries (mark unread from a message on); `CreateDraft`, `EditDraft { draft, revision,
-  field, splice }`, `DeleteDraft`, `SendDraft`, `CancelSend { item }`,
+  field, splice }`, `SetDraftFormat { draft, revision, format }`,
+  `DeleteDraft`, `SendDraft`, `CancelSend { item }`,
   `KeepSent { item }` (§6.7, §7); `KeepObserved { op }` — a refused
   change taken back to what the provider has (§6.6); `AlwaysShowImages
   { rule, always }` (§8.9);
@@ -1960,15 +1965,15 @@ need nothing draft-specific:
 
 ```rust
 /// Creates a draft (revision 0), or restores a deleted one.
-struct PutDraft { id: DraftId, account: String, revision: i64, content: DraftContent, in_reply_to: Option<MessageId> }
+struct PutDraft { id: DraftId, account: String, revision: i64, format_revision: i64, content: DraftContent, in_reply_to: Option<MessageId> }
 struct DeleteDraft { id: DraftId }
 /// Replace `delete` with `insert` at `offset` of one text field, based on
 /// the draft at `revision`.
-struct EditDraft { id: DraftId, revision: Option<i64>, field: DraftField, splice: Splice }
+struct EditDraft { id: DraftId, revision: Option<i64>, format_revision: i64, field: DraftField, splice: Splice }
 struct Splice { offset: u32, delete: String, insert: String }
 ```
 
-Every field is text: From is an address as typed, and To, Cc and Bcc
+Every field edited by a splice is text: From is an address as typed, and To, Cc and Bcc
 address lists as typed, parsed when sent, so they are edited like the
 subject and body, undone and rebased as they are. Offsets count
 UTF-16 code units, as JavaScript strings do; a splice inside a surrogate
@@ -1979,10 +1984,16 @@ the draft has moved on: checking only that `delete` is at `offset` would
 not catch an insertion landing in the wrong place after an edit from
 another tab. Each edit increments the revision. The inverse swaps
 `delete` and `insert` and carries no revision, since undo applies it to
-whatever revision the draft has reached; it checks only that the text it
-removes is where it expects (§6.2), so edits can be undone one at a time,
-in any order that keeps their text in place. Each entry stores only the
-changed span, never a copy of the draft.
+whatever revision the draft has reached. It checks that the text it
+removes is where it expects (§6.2). An inverse body splice also checks
+that no format change has occurred since the edit. Splice entries
+store only the changed span.
+
+`SetDraftFormat` changes the format and replaces the body at the requested
+revision in one op. It records that new revision as the format revision.
+Its inverse restores the previous format and exact body if the format
+revision and body still match the ones it produced. Edits to the other fields
+can remain in place. Open tabs get both changes in one event.
 
 The client (`web/src/compose/session.ts`) keeps the text as typed and the
 server's draft it is based on: a session edits any text of fields the
@@ -1998,6 +2009,16 @@ change gives up deleting what the remote one changed, so neither side's
 insertion is lost. An edit in flight meanwhile is refused as stale and
 recomputed. The editor's undo keeps operating on keystrokes; tx_log undo
 steps back one saved edit at a time.
+
+A format change sets a boundary for body editing. A stale body splice is
+refused and old-format body text is never rebased across the boundary.
+A local switch flushes pending edits first. If a save fails, the switch
+is aborted and the text remains available to retry. Send and Close also
+wait for a successful save of pending edits. On a remote switch, a tab
+shows the new editor and the converted server body, and reports any
+unsaved body edits it discarded. The notice stays until dismissed, and
+save errors appear alongside it. Any pending flush fails, while other
+fields still rebase and save.
 
 Creating and editing drafts are safe to resend after a reconnect, since
 neither can apply twice (the id exists; the revision moved on), so the
@@ -2374,17 +2395,24 @@ IMAP's per-folder copies, and a REST fake is practical to test against
 
 ### 8.5 Compose
 
-- **Body**: TipTap (StarterKit) in the browser; its HTML is the draft's
-  one body, `draft.body_html`. There is no separate plain-text mode.
-- **HTML sanitizer**: `ammonia` (default allowlist, which covers what
-  StarterKit outputs) when the message is built, server-side. The client
-  does not sanitize what it sends: the server is the boundary.
-- **Outbound MIME assembly**: `mail-builder` crate (sibling of mail-parser
-  from stalwartlabs): `multipart/alternative { text/plain; text/html }`,
-  the plain text derived from the sanitized HTML (mail-parser's
-  `html_to_text`), inside `multipart/mixed` with the attached files
-  (§7.4), read from the blob store when the message is sent. The Message-ID is generated when the mail is queued,
-  `<random@account.uplink>`; the Date when it is sent.
+- **Body**: TipTap (StarterKit) edits HTML drafts. Plain drafts use a
+  monospace textarea and store the text as typed. The account's
+  `compose_format` sets the format of new messages and defaults to `html`.
+- **Switching format**: use the compose button or `Ctrl+Shift+7`
+  (`Cmd+Shift+7` on macOS), including from within the body editor. The
+  server converts HTML using the same
+  sanitized text as outbound MIME. Switching to HTML escapes text into
+  paragraphs with line breaks as `<br>`, preserves spaces and expands
+  each tab to four spaces. A format switch can be undone
+  through the notice or History (§7.2).
+- **Outbound MIME assembly**: `mail-builder` sends HTML drafts as
+  `multipart/alternative { text/plain; text/html }`. The server sanitizes
+  HTML with `ammonia` (default allowlist) and derives the text with
+  mail-parser's `html_to_text`. Plain drafts send a single `text/plain`
+  body with fixed lines and no HTML sanitization. Either body is wrapped
+  in `multipart/mixed` when attached files (§7.4) are read from the blob
+  store for sending. The Message-ID is generated when the mail is queued,
+  `<random@account.uplink>`, and the Date when it is sent.
 - **From**: the draft's `from`, an address as typed, or empty for the
   account's own `address`; drafts made before it were all from that.
   Mail goes from an identity of the account (§3.2) only, under that
@@ -2400,7 +2428,10 @@ IMAP's per-folder copies, and a REST fake is practical to test against
   §8.11, §8.13).
 - **Replies and forwards** are prefilled by the client from the loaded
   message: `Re:`/`Fwd:` subject, recipients (reply-all drops the
-  account's identities, §3.2), and the body quoted. A response is from
+  account's identities, §3.2), and the body quoted. The draft uses HTML
+  if and only if the original is displayed as HTML
+  (`MessageContent.body_html` is present). Otherwise it uses plain text,
+  with each quoted line prefixed by `> `. A response is from
   the address of the account's the original was sent to (as the
   message has it, `MessageContent.original_to` and `delivered_to`
   among its headers): its `X-Original-To:`, which the user's mail

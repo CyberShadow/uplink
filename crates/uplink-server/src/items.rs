@@ -1399,6 +1399,7 @@ mod tests {
                 id: "a".into(),
                 address: "a@x".into(),
                 identities: vec![],
+                compose_format: Default::default(),
                 provider: uplink_protocol::mail::MailProvider::Gmail,
             }],
             RoomsView::kept(
@@ -1707,6 +1708,7 @@ mod tests {
                 id: "a".into(),
                 address: "a@x".into(),
                 identities: vec![],
+                compose_format: Default::default(),
                 provider: uplink_protocol::mail::MailProvider::Gmail,
             }],
             RoomsView::kept(&dispatcher, vec![]).unwrap(),
@@ -1858,6 +1860,7 @@ mod tests {
                 id: "a".into(),
                 address: "a@x".into(),
                 identities: vec![],
+                compose_format: Default::default(),
                 provider: uplink_protocol::mail::MailProvider::Gmail,
             }],
             RoomsView::kept(

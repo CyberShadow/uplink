@@ -99,6 +99,7 @@ impl Provider {
                 address: "alice@example.com".into(),
                 name: None,
                 identities: vec![],
+                compose_format: Default::default(),
                 oauth: GmailOAuthConfig {
                     client_id: "uplink-test".into(),
                     client_secret: "uplink-test-secret".into(),

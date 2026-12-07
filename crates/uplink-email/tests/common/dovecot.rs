@@ -183,6 +183,7 @@ service anvil {{
             address: "alice@example.com".into(),
             name: None,
             identities: vec![],
+            compose_format: Default::default(),
             user: Some("alice".into()),
             imap: server.clone(),
             smtp: server,

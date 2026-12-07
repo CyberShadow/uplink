@@ -115,6 +115,7 @@ export class MatrixStore {
         case 'labels_changed':
         case 'label_list_changed':
         case 'image_rule_changed':
+        case 'draft_format_changed':
         case 'draft_edited':
         case 'drafts_changed':
         case 'outbox_changed':

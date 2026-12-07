@@ -11,11 +11,12 @@ export interface NewDraft {
   inReplyTo: MessageId | null
 }
 
-export const EMPTY: DraftContent = { from: '', to: '', cc: '', bcc: '', subject: '', body: '' }
+export const EMPTY: DraftContent = { from: '', to: '', cc: '', bcc: '', subject: '', format: 'html', body: '' }
 
 /** A draft responding to `message`, from the account of identities
  * `own`: from the address it was sent to. */
 export function respond(kind: Response, message: MessageContent, own: readonly Identity[]): NewDraft {
+  const format = message.body_html === null ? 'plain' : 'html'
   const subject = message.subject ?? ''
   const from = sentTo(message, own)
   const sender = message.from_addr ? mailbox(message.from_name, message.from_addr) : ''
@@ -32,8 +33,11 @@ export function respond(kind: Response, message: MessageContent, own: readonly I
       content: {
         ...EMPTY,
         from,
+        format,
         subject: prefixed('Fwd', subject),
-        body: `<p></p><p>${header.map(escape).join('<br>')}</p>${paragraphs(message.body_text)}`,
+        body: format === 'plain'
+          ? `\n\n${header.join('\n')}\n\n${quote(message.body_text)}`
+          : `<p></p><p>${header.map(escape).join('<br>')}</p>${paragraphs(message.body_text)}`,
       },
       inReplyTo: null,
     }
@@ -44,14 +48,18 @@ export function respond(kind: Response, message: MessageContent, own: readonly I
           (addr, i, all) => !isOwn(own, addr) && addr !== message.from_addr && all.indexOf(addr) === i,
         )
       : []
+  const attribution = `On ${date}, ${sender} wrote:`
   return {
     content: {
       ...EMPTY,
       from,
+      format,
       to: sender,
       cc: others.join(', '),
       subject: prefixed('Re', subject),
-      body: `<p></p><p>${escape(`On ${date}, ${sender} wrote:`)}</p><blockquote>${paragraphs(message.body_text)}</blockquote>`,
+      body: format === 'plain'
+        ? `\n\n${attribution}\n${quote(message.body_text)}`
+        : `<p></p><p>${escape(attribution)}</p><blockquote>${paragraphs(message.body_text)}</blockquote>`,
     },
     inReplyTo: message.id,
   }
@@ -84,6 +92,10 @@ function prefixed(prefix: string, subject: string): string {
 /** An address as typed in an address field. */
 function mailbox(name: string | null, addr: string): string {
   return name ? `${/[",<>@]/.test(name) ? JSON.stringify(name) : name} <${addr}>` : addr
+}
+
+function quote(text: string): string {
+  return text.replaceAll('\r\n', '\n').split('\n').map((line) => `> ${line}`).join('\n')
 }
 
 function paragraphs(text: string): string {

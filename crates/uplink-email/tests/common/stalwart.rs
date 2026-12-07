@@ -207,6 +207,7 @@ enable = true
             address: format!("{user}@example.com"),
             name: None,
             identities: vec![],
+            compose_format: Default::default(),
             user: Some(user.into()),
             imap: self.server(self.imap, Security::Tls),
             smtp: self.server(self.smtp, Security::Tls),
@@ -225,6 +226,7 @@ enable = true
             address: format!("{user}@example.com"),
             name: None,
             identities: vec![],
+            compose_format: Default::default(),
             user: Some(user.into()),
             pop3: self.server(self.pop3, Security::Starttls),
             smtp: self.server(self.smtp, Security::Tls),
@@ -243,6 +245,7 @@ enable = true
             address: format!("{user}@example.com"),
             name: None,
             identities: vec![],
+            compose_format: Default::default(),
             user: Some(user.into()),
             session_url: format!("https://localhost:{}/.well-known/jmap", self.https)
                 .try_into()

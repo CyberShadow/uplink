@@ -244,6 +244,11 @@ pub enum ClientRequest {
         field: DraftField,
         splice: Splice,
     },
+    SetDraftFormat {
+        draft: DraftId,
+        revision: i64,
+        format: compose::DraftFormat,
+    },
     DeleteDraft {
         draft: DraftId,
     },
@@ -1290,6 +1295,7 @@ pub enum ServerEvent {
     AccountChanged(mail::AccountChanged),
     ImageRuleChanged(mail::ImageRuleChanged),
     DraftEdited(compose::DraftEdited),
+    DraftFormatChanged(compose::DraftFormatChanged),
     DraftsChanged(compose::DraftsChanged),
     OutboxChanged(compose::OutboxChanged),
     RoomsChanged(matrix::RoomsChanged),
@@ -1405,6 +1411,7 @@ impl Changed {
             ServerEvent::ImageRuleChanged(_)
             | ServerEvent::AccountChanged(_)
             | ServerEvent::DraftEdited(_)
+            | ServerEvent::DraftFormatChanged(_)
             | ServerEvent::DraftsChanged(_)
             | ServerEvent::OutboxChanged(_)
             | ServerEvent::MatrixSendsChanged(_)

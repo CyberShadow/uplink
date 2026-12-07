@@ -95,11 +95,12 @@ def gmail_labels(token, message):
     return gmail(token, "GET", f"/messages/{message}?format=minimal").get("labelIds", [])
 
 
-def deliver(token, subject, body, sender="Bob Sender <bob@example.org>", date="Tue, 3 Nov 2026 10:00:00 +0000"):
+def deliver(token, subject, body, sender="Bob Sender <bob@example.org>", date="Tue, 3 Nov 2026 10:00:00 +0000", *, content_type=None):
+    mime = f"MIME-Version: 1.0\r\nContent-Type: {content_type}\r\n" if content_type else ""
     raw = (
         f"Message-ID: <{subject.replace(' ', '.')}@uplink.test>\r\n"
         f"From: {sender}\r\nTo: alice@example.com\r\n"
-        f"Date: {date}\r\nSubject: {subject}\r\n\r\n{body}\r\n"
+        f"Date: {date}\r\nSubject: {subject}\r\n{mime}\r\n{body}\r\n"
     )
     encoded = base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
     return gmail(token, "POST", "/messages/import", {"raw": encoded, "labelIds": ["INBOX", "UNREAD"]})["id"]

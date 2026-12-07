@@ -10,6 +10,8 @@ import type {
   DraftAttachmentId,
   DraftEdited,
   DraftField,
+  DraftFormat,
+  DraftFormatChanged,
   LogEntry,
   MessageContent,
   MessageId,
@@ -61,6 +63,7 @@ export class DraftStore {
     for (const event of entry.events) {
       switch (event.type) {
         case 'draft_edited':
+        case 'draft_format_changed':
           this.applyEdit(event)
           break
         case 'drafts_changed':
@@ -87,7 +90,7 @@ export class DraftStore {
     }
   }
 
-  private applyEdit(event: DraftEdited) {
+  private applyEdit(event: DraftEdited | DraftFormatChanged) {
     const drafts = this.drafts.value
     // Not loaded yet: the load in flight covers the edit.
     if (!drafts) return
@@ -95,11 +98,13 @@ export class DraftStore {
     if (!draft || event.revision !== draft.revision + 1) {
       throw new Error(`draft ${event.draft} edited at revision ${event.revision}, but known at ${draft?.revision}`)
     }
-    const field = event.field
-    const content = { ...draft.content, [field]: apply(draft.content[field], event.splice) }
+    const content = 'field' in event
+      ? { ...draft.content, [event.field]: apply(draft.content[event.field], event.splice) }
+      : { ...draft.content, format: event.format, body: event.body }
     this.drafts.value = new Map(drafts).set(draft.id, {
       ...draft,
       revision: event.revision,
+      format_revision: 'field' in event ? draft.format_revision : event.revision,
       content,
     })
   }
@@ -110,6 +115,7 @@ export class DraftStore {
     if (!session) {
       session = new EditSession<DraftField>({
         fields: FIELDS,
+        resetOnFormatChange: 'body',
         server: () => {
           const drafts = this.drafts.value
           return drafts ? (drafts.get(id) ?? null) : undefined
@@ -192,6 +198,12 @@ export class DraftStore {
       )
       if (!entry) return
     }
+  }
+
+  setFormat(draft: string, format: DraftFormat) {
+    const current = this.drafts.value!.get(draft)!
+    if (current.content.format === format) return
+    return this.ops.dispatch({ type: 'set_draft_format', draft, revision: current.revision, format })
   }
 
   detach(draft: string, attachment: DraftAttachmentId) {
