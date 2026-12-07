@@ -736,7 +736,11 @@ original_to: Array<string>, delivered_to: Array<string>,
 /**
  * The `Date:` header, unix seconds.
  */
-date_sent: number | null, body_text: string, 
+date_sent: number | null, 
+/**
+ * The body as text, selected as in SPEC §8.9.
+ */
+body_text: string, 
 /**
  * The HTML body, sanitized, if the message has one. It may refer to
  * remote resources, which clients should not load unasked.
@@ -1905,4 +1909,4 @@ export type CalendarChanged = { account: string, };
 export const ROOM_UNREAD_COUNTED = 1000
 
 /** Of these types: what `Hello` says the client speaks. */
-export const PROTOCOL_VERSION = "d3d994187d09544c"
+export const PROTOCOL_VERSION = "ff9c44c470413e0d"

@@ -253,6 +253,7 @@ pub struct MessageContent {
     pub delivered_to: Vec<String>,
     /// The `Date:` header, unix seconds.
     pub date_sent: Option<i64>,
+    /// The body as text, selected as in SPEC §8.9.
     pub body_text: String,
     /// The HTML body, sanitized, if the message has one. It may refer to
     /// remote resources, which clients should not load unasked.
