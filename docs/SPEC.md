@@ -2429,8 +2429,8 @@ IMAP's per-folder copies, and a REST fake is practical to test against
 - **Replies and forwards** are prefilled by the client from the loaded
   message: `Re:`/`Fwd:` subject, recipients (reply-all drops the
   account's identities, §3.2), and the body quoted. The draft uses HTML
-  if and only if the original is displayed as HTML
-  (`MessageContent.body_html` is present). Otherwise it uses plain text,
+  if and only if the selected body has an HTML leaf
+  (`MessageContent.body_html` is non-null, §8.9). Otherwise it uses plain text,
   with each quoted line prefixed by `> `. A response is from
   the address of the account's the original was sent to (as the
   message has it, `MessageContent.original_to` and `delivered_to`
@@ -2662,8 +2662,29 @@ ms, the counts 0.05 ms.
 
 ### 8.9 Displaying HTML mail
 
-`LoadMessage` returns the message's first `text/html` part, sanitized
-with ammonia: scripts, event handlers and forms go; `<style>` and
+`LoadMessage` walks the MIME tree to select the message body. It skips
+parts explicitly disposed as attachments, including their subtrees. It
+also skips leaves recovered after decoding fails or the parser reaches
+the end of the message without finding their enclosing delimiter. Earlier
+siblings remain eligible. Recovered plain text at the message root can
+still be shown.
+Parts that the parser classifies as attachments remain listed. The walk
+stops below depth 64 (the root is at depth zero). Mixed and other ordinary
+multiparts contribute their inline body parts in order. Alternatives
+contribute their last supported HTML alternative if available, or their
+last supported alternative otherwise. A related multipart contributes only
+its root, named by `start` or defaulting to its first child.
+
+`body_html` is null when the selection contains no `text/html` leaf.
+Otherwise the server escapes plain-text parts, sanitizes each part
+separately, and concatenates them. `body_text` uses the same walk,
+preferring each alternative's last supported plain version, converting
+HTML to text, and joining the parts with newlines. Opening a message
+uses this selection for display and quoting. Stored snippets and search
+text use it when a logical message is first ingested. Existing logical
+messages keep their stored values.
+
+Ammonia removes scripts, event handlers and forms. The `<style>` element and
 presentational attributes stay, since mail layout depends on them. The
 client shows it in an `<iframe srcdoc>` sandboxed without scripts (same
 origin only so that it can be sized to its content; popups so that links,
@@ -2671,8 +2692,8 @@ with `<base target=_blank>`, open in a new tab), under a CSP of
 `default-src 'none'; img-src data:; style-src 'unsafe-inline'`: nothing
 remote loads, so tracking pixels and remote fonts don't. The message's
 own images (`<img src="cid:…">`) are inlined by the server as `data:`
-URIs; `cid:` anywhere else is dropped. Messages without an HTML part show
-their text.
+URIs; `cid:` anywhere else is dropped. Messages with a null `body_html` show
+`body_text`.
 
 Three layers keep mail in its place, each holding if the one inside it
 fails: ammonia's sanitizing (it parses the HTML as browsers do, keeps an

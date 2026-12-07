@@ -33,6 +33,15 @@ pub struct Remote {
     pub pixels: u32,
 }
 
+impl Remote {
+    pub(crate) fn absorb(&mut self, other: Self) {
+        self.pixels += other.pixels;
+        for (host, count) in other.hosts {
+            *self.hosts.entry(host).or_default() += count;
+        }
+    }
+}
+
 /// A remote image's URL, if `url` is one (`http:`, `https:`, or
 /// scheme-relative, taken as `https:`), with its host: a name of DNS's
 /// letters, digits, `-`, `_` and `.`, or an IPv4 address. Its host is in
@@ -107,6 +116,14 @@ pub fn proxy_html(html: &str) -> (String, Remote) {
     )
 }
 
+/// The content ID of an image source that the sanitizer can inline.
+pub(crate) fn cid_image<'a>(element: &str, attribute: &str, value: &'a str) -> Option<&'a str> {
+    match (element, attribute) {
+        ("img", "src") => value.strip_prefix("cid:"),
+        _ => None,
+    }
+}
+
 fn proxy_node(node: &Handle, remote: &mut Remote) {
     if let NodeData::Element { name, attrs, .. } = &node.data {
         let mut attrs = attrs.borrow_mut();
@@ -116,7 +133,8 @@ fn proxy_node(node: &Handle, remote: &mut Remote) {
         };
         attrs.retain_mut(|attr| {
             match (&*name.local, &*attr.name.local) {
-                ("img", "src") if attr.value.starts_with("cid:") => {}
+                ("img", "src")
+                    if cid_image(&name.local, &attr.name.local, &attr.value).is_some() => {}
                 ("img", "src") => match proxied(&attr.value, path, remote) {
                     Some(url) => attr.value = url.into(),
                     None => return false,

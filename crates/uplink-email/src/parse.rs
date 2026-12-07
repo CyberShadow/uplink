@@ -1,12 +1,16 @@
 //! What uplink takes from a raw message: identity, listing headers and the
 //! text to index (SPEC §4.4–4.5).
 
-use crate::remote::{proxy_html, Remote};
+use crate::remote::{cid_image, proxy_html, Remote};
 use base64::Engine;
 use mail_parser::{
     Address, HeaderName, Message, MessageParser, MessagePart, MimeHeaders, PartType,
 };
-use std::collections::HashMap;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
 use uplink_protocol::mail::Attachment;
 
 /// Characters of body text shown in message lists.
@@ -28,8 +32,8 @@ pub struct Parsed {
     /// original sender's (`X-Original-From:`, `Reply-To:`), since lists
     /// rewrite `From:` for DMARC.
     pub senders: Vec<String>,
-    /// Plain text of the first text part, or of the first HTML part
-    /// converted.
+    /// The body as text, with inline parts in order, plain alternatives where
+    /// available, and HTML converted to text.
     pub body_text: String,
     pub snippet: String,
     /// Whether it has attachments other than images its HTML body shows.
@@ -77,10 +81,14 @@ pub fn parse(raw: &[u8]) -> Parsed {
     senders.sort();
     senders.dedup();
 
-    let body_text = message
-        .body_text(0)
-        .map(|text| text.into_owned())
-        .unwrap_or_default();
+    let body_text = leaves(&message, Rendering::Text)
+        .into_iter()
+        .map(|part| match part {
+            Leaf::Text(text) => Cow::Borrowed(text),
+            Leaf::Html(html) => Cow::Owned(mail_parser::decoders::html::html_to_text(html)),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
 
     Parsed {
         message_id: message.message_id().map(str::to_owned),
@@ -128,46 +136,71 @@ pub fn has_attachments(raw: &[u8]) -> bool {
     attachments(raw).iter().any(|a| !a.inline)
 }
 
-/// The message's HTML body, if it has one, sanitized for display: no
+/// The message's inline parts in order, with HTML alternatives where
+/// available and plain text escaped. Each part is sanitized for display: no
 /// scripts, event handlers or forms; styles and presentational attributes
 /// stay, since mail layout depends on them. Remote images, in `<img>` and
 /// in CSS, are fetched through uplink's server ([`proxy_html`]), for the
-/// client to block or allow (SPEC §8.9); other `<img>` sources go. Images of the message's own (`cid:`) are inlined as `data:` URIs.
-/// With it, its remote images, as proxied.
+/// client to block or allow (SPEC §8.9). The message's own images (`cid:`)
+/// are inlined as `data:` URIs. Other `<img>` sources go.
+/// Returns the HTML and its remote images if an HTML leaf is selected.
 pub fn html_body(raw: &[u8]) -> Option<(String, Remote)> {
     let message = MessageParser::new().parse(raw)?;
-    let PartType::Html(html) = &message.html_part(0)?.body else {
-        // A text-only message: its text part stands in as the HTML one.
+    let leaves = leaves(&message, Rendering::Html);
+    if !leaves.iter().any(|part| matches!(part, Leaf::Html(_))) {
         return None;
-    };
-    let images: HashMap<String, String> = message
-        .attachments()
-        .filter_map(|part| {
-            let cid = part.content_id()?;
+    }
+    let images: HashMap<_, _> = cid_attachments(&message)
+        .into_iter()
+        .map(|(cid, (_, part))| {
             let data = base64::engine::general_purpose::STANDARD.encode(part.contents());
-            Some((cid.to_owned(), format!("data:{};base64,{data}", mime(part))))
+            (cid, format!("data:{};base64,{data}", mime(part)))
         })
         .collect();
-    Some(sanitized_html(html, images))
+    let sanitizer = sanitizer(move |cid| images.get(cid).cloned());
+    let mut html = String::new();
+    let mut remote = Remote::default();
+    for part in leaves {
+        let source = match part {
+            Leaf::Html(html) => Cow::Borrowed(html),
+            Leaf::Text(text) => Cow::Owned(format!(
+                "<div style=\"white-space: pre-wrap\">{}</div>",
+                ammonia::clean_text(text)
+            )),
+        };
+        let (clean, images) = sanitize(&source, &sanitizer);
+        html.push_str(&clean.to_string());
+        remote.absorb(images);
+    }
+    Some((html, remote))
 }
 
 /// `html` sanitized for display, as a message's HTML body is ([`html_body`]):
 /// with its remote images proxied, and those of `images` (by content id)
 /// inlined. With it, its remote images.
 pub fn sanitized_html(html: &str, images: HashMap<String, String>) -> (String, Remote) {
-    // Remote images are proxied first, so that sanitizing has the last word
-    // on what the client gets.
+    let (clean, remote) = sanitize(html, &sanitizer(move |cid| images.get(cid).cloned()));
+    (clean.to_string(), remote)
+}
+
+fn sanitize(html: &str, sanitizer: &ammonia::Builder<'_>) -> (ammonia::Document, Remote) {
+    // Sanitize after proxying so the sanitizer has the last word.
     let (proxied, remote) = proxy_html(html);
-    let html = ammonia::Builder::default()
+    (sanitizer.clean(&proxied), remote)
+}
+
+fn sanitizer(
+    resolve_image: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+) -> ammonia::Builder<'static> {
+    let mut builder = ammonia::Builder::default();
+    builder
         // Let `cid:` through the scheme check, for the filter below.
         .add_url_schemes(["cid"])
         .attribute_filter(move |element, attribute, value| {
-            let Some(cid) = value.strip_prefix("cid:") else {
-                return Some(value.into());
-            };
-            match (element, attribute) {
-                ("img", "src") => images.get(cid).map(|uri| uri.clone().into()),
-                _ => None,
+            if let Some(cid) = cid_image(element, attribute, value) {
+                resolve_image(cid).map(Cow::Owned)
+            } else {
+                (!value.starts_with("cid:")).then(|| value.into())
             }
         })
         .rm_clean_content_tags(["style"])
@@ -188,10 +221,18 @@ pub fn sanitized_html(html: &str, images: HashMap<String, String>) -> (String, R
             "face",
             "size",
             "dir",
-        ])
-        .clean(&proxied)
-        .to_string();
-    (html, remote)
+        ]);
+    builder
+}
+
+/// The CID lookup used for display and attachment flags. The last part with
+/// a given CID wins, and its index identifies that specific attachment.
+fn cid_attachments<'a>(message: &'a Message<'_>) -> HashMap<String, (usize, &'a MessagePart<'a>)> {
+    message
+        .attachments()
+        .enumerate()
+        .filter_map(|(index, part)| Some((part.content_id()?.to_owned(), (index, part))))
+        .collect()
 }
 
 /// The message's attachments, inline images included: those its HTML body
@@ -201,7 +242,30 @@ pub fn attachments(raw: &[u8]) -> Vec<Attachment> {
     let Some(message) = MessageParser::new().parse(raw) else {
         return vec![];
     };
-    let html = html_source(&message);
+    let available: HashMap<_, _> = cid_attachments(&message)
+        .into_iter()
+        .map(|(cid, (index, _))| (cid, index))
+        .collect();
+    let shown = Arc::new(Mutex::new(HashSet::new()));
+    if !available.is_empty() {
+        let resolved = Arc::clone(&shown);
+        let sanitizer = sanitizer(move |cid| {
+            if let Some(&index) = available.get(cid) {
+                resolved.lock().unwrap().insert(index);
+                // Only the resolution matters here. The sanitized document
+                // is discarded, so there is no need to encode the image.
+                Some("data:,".to_owned())
+            } else {
+                None
+            }
+        });
+        for part in leaves(&message, Rendering::Html) {
+            if let Leaf::Html(html) = part {
+                sanitize(html, &sanitizer);
+            }
+        }
+    }
+    let shown = shown.lock().unwrap();
     message
         .attachments()
         .enumerate()
@@ -210,9 +274,7 @@ pub fn attachments(raw: &[u8]) -> Vec<Attachment> {
             name: part.attachment_name().map(str::to_owned),
             mime: mime(part),
             size: part.contents().len().try_into().expect("size fits in u64"),
-            inline: part
-                .content_id()
-                .is_some_and(|cid| html.is_some_and(|html| html.contains(&format!("cid:{cid}")))),
+            inline: shown.contains(&index),
         })
         .collect()
 }
@@ -228,9 +290,88 @@ pub fn attachment(raw: &[u8], index: u32) -> Option<(Option<String>, String, Vec
     ))
 }
 
-fn html_source<'a>(message: &'a Message) -> Option<&'a str> {
-    match &message.html_part(0)?.body {
-        PartType::Html(html) => Some(html),
+#[derive(Clone, Copy)]
+enum Rendering {
+    Html,
+    Text,
+}
+
+enum Leaf<'a> {
+    Text(&'a str),
+    Html(&'a str),
+}
+
+/// mail-parser does not limit multipart nesting, and selection runs at ingest.
+const MAX_BODY_DEPTH: usize = 64;
+
+fn leaves<'a>(message: &'a Message<'_>, want: Rendering) -> Vec<Leaf<'a>> {
+    body(message, message.root_part(), want, 0).unwrap_or_default()
+}
+
+fn body<'a>(
+    message: &'a Message<'_>,
+    part: &'a MessagePart<'a>,
+    want: Rendering,
+    depth: usize,
+) -> Option<Vec<Leaf<'a>>> {
+    if depth > MAX_BODY_DEPTH
+        || part
+            .content_disposition()
+            .is_some_and(|disposition| disposition.is_attachment())
+    {
+        return None;
+    }
+
+    // Recovered bytes can contain undecoded text, enclosing delimiters or
+    // sibling parts. Below the root they are ineligible for body selection.
+    // At the root, recovered plain text can still stand for the whole body.
+    if depth > 0 && part.is_encoding_problem {
+        return None;
+    }
+
+    let content_type = part.content_type();
+    let child_body = |id| body(message, &message.parts[id as usize], want, depth + 1);
+    match &part.body {
+        PartType::Html(html) => Some(vec![Leaf::Html(html)]),
+        PartType::Text(text) if part.is_content_type("text", "plain") || content_type.is_none() => {
+            Some(vec![Leaf::Text(text)])
+        }
+        PartType::Multipart(children) => match content_type.and_then(|ct| ct.subtype()) {
+            // RFC 2046 §5.1.4 prefers the last supported alternative.
+            Some("alternative") => {
+                let mut fallback = None;
+                for child in children.iter().rev().filter_map(|&id| child_body(id)) {
+                    let has_html = child.iter().any(|part| matches!(part, Leaf::Html(_)));
+                    if has_html == matches!(want, Rendering::Html) {
+                        return Some(child);
+                    }
+                    fallback.get_or_insert(child);
+                }
+                fallback
+            }
+            // RFC 2387 designates the start part or defaults to the first child.
+            Some("related") => {
+                let start = content_type.and_then(|ct| ct.attribute("start"));
+                let root = start
+                    .and_then(|start| {
+                        let start = start.trim_matches(['<', '>']);
+                        children
+                            .iter()
+                            .find(|&&id| message.parts[id as usize].content_id() == Some(start))
+                    })
+                    .or_else(|| children.first())?;
+                child_body(*root)
+            }
+            // RFC 2046 §5.1.3 and §5.1.7 display mixed parts in order.
+            _ => {
+                let leaves: Vec<_> = children
+                    .iter()
+                    .filter_map(|&id| child_body(id))
+                    .flatten()
+                    .collect();
+                (!leaves.is_empty()).then_some(leaves)
+            }
+        },
         _ => None,
     }
 }
@@ -384,6 +525,625 @@ pub(crate) mod tests {
             "{html}"
         );
         assert_eq!(html_body(&raw("From: a@example.com", "plain")), None);
+    }
+
+    #[test]
+    fn inline_plain_fallback_does_not_hide_a_later_html_body() {
+        let raw = b"MIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=example\r\n\r\n\
+--example\r\nContent-Type: text/plain\r\n\r\nfirst inline body\r\n\
+--example\r\nContent-Type: text/html\r\n\r\n<p>second inline body</p>\r\n\
+--example--\r\n";
+        let (html, _) = html_body(raw).expect("an inline HTML body");
+        assert!(html.contains("<p>second inline body</p>"), "{html}");
+    }
+
+    fn multipart(kind: &str, boundary: &str, parts: &[&str]) -> String {
+        format!("Content-Type: multipart/{kind}; boundary={boundary}\r\n\r\n--{boundary}\r\n{}\r\n--{boundary}--", parts.join(&format!("\r\n--{boundary}\r\n")))
+    }
+
+    #[test]
+    fn html_body_mime_matrix() {
+        let plain = "Content-Type: text/plain\r\n\r\nVISIBLE PLAIN";
+        let html = "Content-Type: text/html\r\n\r\n<p>VISIBLE HTML</p>";
+        let attachment = "Content-Type: text/html; name=attached.html\r\nContent-Disposition: attachment; filename=attached.html\r\n\r\n<p>ATTACHED HTML</p>";
+        let alternative = multipart("alternative", "inner", &[plain, html]);
+        let footer = "Content-Type: text/plain\r\n\r\nFooter";
+        let pdf = "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=report.pdf\r\n\r\n%PDF-1.4";
+        let escaped = "Content-Type: text/plain\r\n\r\nOrdinary <tag> & text";
+        let related_html = "Content-Type: text/html\r\nContent-ID: <root@x>\r\n\r\n<p>Related body<img src=\"cid:logo@x\"></p>";
+        let image = "Content-Type: image/png\r\nContent-ID: <logo@x>\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0K";
+        const DATA: &str = "data:image/png;base64,iVBORw0K";
+        let related = multipart("related", "inner", &[related_html, image]);
+        let nested = "Content-Type: message/rfc822\r\n\r\nSubject: Nested\r\nContent-Type: text/html\r\n\r\n<b>Nested body</b>";
+        let attached = nested.replacen("\r\n", "\r\nContent-Disposition: attachment\r\n", 1);
+        let remote_first = "Content-Type: text/html\r\n\r\nFIRST<img src=\"https://host.example/a\"><img width=\"1\" src=\"https://pixel.example/a\">";
+        let remote_second = "Content-Type: text/html\r\n\r\nSECOND<img src=\"https://host.example/b\"><img width=\"1\" src=\"https://pixel.example/b\"><img src=\"cid:logo@x\">";
+        let mixed = |parts: &[&str]| multipart("mixed", "outer", parts);
+        let alt = |parts: &[&str]| multipart("alternative", "inner", parts);
+        let raw =
+            |message: &str| format!("From: a@example.com\r\nMIME-Version: 1.0\r\n{message}\r\n");
+        type HtmlMarkers = (&'static [&'static str], &'static [&'static str]);
+        let cases: [(_, String, Option<HtmlMarkers>, _); 26] = [
+            ("text only", raw(plain), None, "VISIBLE PLAIN"),
+            ("HTML only", raw(html), Some((&["VISIBLE HTML"], &[])), "VISIBLE HTML"),
+            (
+                "alternative",
+                raw(&alternative),
+                Some((&["VISIBLE HTML"], &["VISIBLE PLAIN"])),
+                "VISIBLE PLAIN",
+            ),
+            (
+                "reversed alternative",
+                raw(&alt(&[html, plain])),
+                Some((&["VISIBLE HTML"], &["VISIBLE PLAIN"])),
+                "VISIBLE PLAIN",
+            ),
+            (
+                "alternative and PDF",
+                raw(&mixed(&[&alternative, pdf])),
+                Some((&["VISIBLE HTML"], &["VISIBLE PLAIN", "%PDF"])),
+                "VISIBLE PLAIN",
+            ),
+            (
+                "mixed",
+                raw(&mixed(&[plain, html])),
+                Some((&["VISIBLE PLAIN", "VISIBLE HTML"], &[])),
+                "VISIBLE PLAIN\nVISIBLE HTML",
+            ),
+            (
+                "escaped mixed plain",
+                raw(&mixed(&[escaped, html])),
+                Some((&["<div style=\"white-space: pre-wrap\">Ordinary &lt;tag&gt; &amp; text</div>", "VISIBLE HTML"], &["<tag>"])),
+                "Ordinary <tag> & text\nVISIBLE HTML",
+            ),
+            (
+                "alternative and footer",
+                raw(&mixed(&[&alternative, footer])),
+                Some((&["VISIBLE HTML", "Footer"], &["VISIBLE PLAIN"])),
+                "VISIBLE PLAIN\nFooter",
+            ),
+            ("alternative attachment", raw(&alt(&[plain, attachment])), None, "VISIBLE PLAIN"),
+            (
+                "nested alternative attachment",
+                raw(&mixed(&[plain, &alt(&[plain, attachment])])),
+                None,
+                "VISIBLE PLAIN\nVISIBLE PLAIN",
+            ),
+            (
+                "attachment before genuine HTML",
+                raw(&alt(&[plain, attachment, html])),
+                Some((&["VISIBLE HTML"], &["ATTACHED", "VISIBLE PLAIN"])),
+                "VISIBLE PLAIN",
+            ),
+            ("mixed attachment", raw(&mixed(&[plain, attachment])), None, "VISIBLE PLAIN"),
+            ("attached multipart", ATTACHED_MULTIPART.into(), None, "VISIBLE PLAIN"),
+            ("attached plain alternative", ATTACHED_ALTERNATIVE.into(), None, "VISIBLE PLAIN"),
+            (
+                "attached plain after visible alternative",
+                raw(&alt(&[plain, "Content-Type: text/plain\r\nContent-Disposition: attachment; filename=note.txt\r\n\r\nATTACHED PLAIN"])),
+                None,
+                "VISIBLE PLAIN",
+            ),
+            (
+                "related and PDF",
+                WITH_PARTS.into(),
+                Some((&["See", DATA, "this"], &["cid:"])),
+                "See and this",
+            ),
+            (
+                "related start",
+                raw(&multipart("related", "inner", &[image, related_html]).replacen("boundary=inner", "boundary=inner; start=\"<root@x>\"", 1)),
+                Some((&["Related body", DATA], &["cid:"])),
+                "Related body",
+            ),
+            (
+                "related alternative",
+                raw(&multipart("alternative", "outer", &[plain, &related])),
+                Some((&["Related body", DATA], &["cid:", "VISIBLE PLAIN"])),
+                "VISIBLE PLAIN",
+            ),
+            (
+                "last supported alternative",
+                raw(&alt(&[html, plain, "Content-Type: text/html\r\n\r\n<b>Latest HTML</b>", "Content-Type: text/calendar\r\n\r\nCalendar data"])),
+                Some((&["<b>Latest HTML</b>"], &["VISIBLE HTML", "VISIBLE PLAIN", "Calendar data"])),
+                "VISIBLE PLAIN",
+            ),
+            ("attached message", raw(&mixed(&[plain, &attached])), None, "VISIBLE PLAIN"),
+            ("message without disposition", raw(&mixed(&[plain, nested])), None, "VISIBLE PLAIN"),
+            (
+                "single-part attachment",
+                raw("Content-Type: text/plain\r\nContent-Disposition: attachment\r\n\r\nAttached body"),
+                None,
+                "",
+            ),
+            (
+                "remote and inline images",
+                raw(&mixed(&[remote_first, remote_second, image])),
+                Some((&["FIRST", "SECOND", DATA], &["cid:"])),
+                "FIRST\nSECOND",
+            ),
+            (
+                "unterminated HTML comment",
+                raw(&mixed(&["Content-Type: text/html\r\n\r\nFIRST<!-- unclosed", "Content-Type: text/html\r\n\r\n<b>SECOND</b>"])),
+                Some((&["FIRST", "SECOND"], &[])),
+                "FIRST\nSECOND",
+            ),
+            (
+                "signed alternative",
+                raw(&multipart("signed", "outer", &[&alternative, "Content-Type: application/pgp-signature\r\n\r\nSignature"])),
+                Some((&["VISIBLE HTML"], &["VISIBLE PLAIN", "Signature"])),
+                "VISIBLE PLAIN",
+            ),
+            (
+                "nested",
+                raw(&mixed(&[&alternative, attachment])),
+                Some((&["VISIBLE HTML"], &["ATTACHED"])),
+                "VISIBLE PLAIN",
+            ),
+        ];
+        for (case, raw, expected_html, expected_text) in cases {
+            let shown = html_body(raw.as_bytes()).map(|result| result.0);
+            match expected_html {
+                Some((ordered, absent)) => {
+                    let html = shown
+                        .as_deref()
+                        .unwrap_or_else(|| panic!("{case}: missing HTML"));
+                    let mut rest = html;
+                    for marker in ordered {
+                        let (_, after) = rest.split_once(marker).unwrap_or_else(|| {
+                            panic!("{case}: missing or out-of-order {marker:?} in {html}")
+                        });
+                        rest = after;
+                    }
+                    for marker in absent {
+                        assert!(
+                            !html.contains(marker),
+                            "{case}: unexpected {marker:?} in {html}"
+                        );
+                    }
+                }
+                None => assert_eq!(shown, None, "{case}"),
+            }
+            assert_eq!(
+                parse(raw.as_bytes()).body_text.trim_end(),
+                expected_text,
+                "{case}"
+            );
+        }
+
+        let with_pdf = raw(&mixed(&[&alternative, pdf]));
+        let listed = attachments(with_pdf.as_bytes());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name.as_deref(), Some("report.pdf"));
+        assert_eq!(listed[0].mime, "application/pdf");
+        assert!(!listed[0].inline);
+    }
+
+    const ATTACHED_MULTIPART: &str = "From: a@example.com\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=outer\r\n\r\n\
+--outer\r\nContent-Type: text/plain\r\n\r\nVISIBLE PLAIN\r\n\
+--outer\r\nContent-Type: multipart/alternative; boundary=inner\r\n\
+Content-Disposition: attachment; filename=alternative.mime\r\n\r\n\
+--inner\r\nContent-Type: text/plain\r\n\r\nATTACHED PLAIN\r\n\
+--inner\r\nContent-Type: text/html\r\n\r\n<p>ATTACHED HTML</p>\r\n\
+--inner--\r\n--outer--\r\n";
+
+    #[test]
+    fn closing_only_first_delimiter_keeps_only_supported_parts() {
+        let plain = "Content-Type: text/plain\r\n\r\nA supported child";
+        for kind in ["alternative", "mixed", "related"] {
+            let broken =
+                format!("Content-Type: multipart/{kind}; boundary=inner\r\n\r\n--inner--\r\n");
+            let raw = multipart("alternative", "outer", &[plain, &broken]);
+            assert_eq!(
+                parse(raw.as_bytes()).body_text,
+                "A supported child",
+                "{kind}"
+            );
+            assert_eq!(html_body(raw.as_bytes()), None, "{kind}");
+            assert_eq!(parse(broken.as_bytes()).body_text, "", "{kind}");
+            assert_eq!(html_body(broken.as_bytes()), None, "{kind}");
+
+            let recovered =
+                format!("{broken}Content-Type: text/html\r\n\r\n<b>Epilogue</b>\r\n--inner--\r\n");
+            assert_eq!(parse(recovered.as_bytes()).body_text, "Epilogue", "{kind}");
+            assert_eq!(
+                html_body(recovered.as_bytes()).unwrap().0,
+                "<b>Epilogue</b>",
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn recovered_plain_text_at_the_root_is_still_body() {
+        for (raw, expected) in [
+            ("Content-Transfer-Encoding: base64\r\n\r\nNot base64!", "Not base64!"),
+            ("Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\na == b", "a == b"),
+        ] {
+            let message = MessageParser::new().parse(raw.as_bytes()).unwrap();
+            assert!(message.root_part().is_encoding_problem);
+            assert_eq!(parse(raw.as_bytes()).body_text, expected);
+            assert_eq!(html_body(raw.as_bytes()), None);
+        }
+    }
+
+    const VISIBLE_PLAIN: &str = "Content-Type: text/plain\r\n\r\nVisible plain";
+    const VISIBLE_HTML: &str = "Content-Type: text/html\r\n\r\n<b>Visible HTML</b>";
+
+    #[test]
+    fn recovered_multipart_children_are_excluded() {
+        let inner = "Content-Type: multipart/mixed; boundary=inner\r\n\r\n--inner\r\n";
+        let empty = format!("{inner}\r\n");
+        let default_text = format!("{inner}\r\nGenuine child");
+        let explicit_text = format!("{inner}Content-Type: text/plain\r\n\r\nGenuine child");
+        let alternative = multipart("alternative", "inner", &[VISIBLE_PLAIN, VISIBLE_HTML]);
+        let footer = multipart(
+            "mixed",
+            "outer",
+            &[&alternative, "Content-Type: text/plain\r\n\r\nFooter"],
+        );
+        let html = Some("<b>Visible HTML</b>");
+        for (raw, expected_text, expected_html) in [
+            (multipart("alternative", "outer", &[VISIBLE_PLAIN, &empty]), "Visible plain", None),
+            (multipart("mixed", "outer", &[VISIBLE_HTML, &empty]), "Visible HTML", html),
+            (multipart("alternative", "outer", &[VISIBLE_PLAIN, &default_text]), "Visible plain", None),
+            (multipart("mixed", "outer", &[&default_text, VISIBLE_HTML]), "", None),
+            (multipart("mixed", "outer", &[VISIBLE_HTML, &default_text]), "Visible HTML", html),
+            (footer.strip_suffix("\r\n--outer--").unwrap().to_owned(), "Visible plain", html),
+            (multipart("mixed", "outer", &["Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\nBroken base64!", VISIBLE_HTML]), "Visible HTML", html),
+            (multipart("mixed", "outer", &["Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\na == b", VISIBLE_HTML]), "Visible HTML", html),
+            ("Content-Type: multipart/mixed; boundary=outer\r\n\r\n--outer\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8gd29ybGQ=".into(), "", None),
+            ("Content-Type: multipart/mixed; boundary=outer\r\n\r\n--outer\r\n\r\nTruncated default text".into(), "", None),
+        ] {
+            assert_eq!(parse(raw.as_bytes()).body_text, expected_text, "{raw:?}");
+            assert_eq!(html_body(raw.as_bytes()).map(|result| result.0).as_deref(), expected_html, "{raw:?}");
+        }
+
+        let raw = multipart("mixed", "outer", &[VISIBLE_PLAIN, &explicit_text]);
+        assert_eq!(parse(raw.as_bytes()).body_text, "Visible plain");
+        assert_eq!(html_body(raw.as_bytes()), None);
+        let listed = attachments(raw.as_bytes());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].mime, "text/plain");
+        assert!(!listed[0].inline);
+    }
+
+    #[test]
+    fn multipart_body_selection_ignores_preamble_and_epilogue() {
+        for (parts, preamble, epilogue, expected_text, expected_html) in [
+            (
+                &[VISIBLE_HTML][..],
+                "A preamble discussing --outer-- in prose.",
+                "",
+                "Visible HTML",
+                "<b>Visible HTML</b>",
+            ),
+            (
+                &[VISIBLE_PLAIN, VISIBLE_HTML][..],
+                "This is a multi-part message; see --outer-- below.",
+                "Epilogue with --outer-- too.",
+                "Visible plain\nVisible HTML",
+                "<div style=\"white-space: pre-wrap\">Visible plain</div><b>Visible HTML</b>",
+            ),
+            (
+                &[VISIBLE_PLAIN, VISIBLE_HTML][..],
+                "Discard this preamble",
+                "Discard this epilogue\r\nContent-Type: text/html\r\n\r\n<b>Never a body</b>",
+                "Visible plain\nVisible HTML",
+                "<div style=\"white-space: pre-wrap\">Visible plain</div><b>Visible HTML</b>",
+            ),
+        ] {
+            let raw = multipart("mixed", "outer", parts).replacen(
+                "\r\n\r\n",
+                &format!("\r\n\r\n{preamble}\r\n"),
+                1,
+            ) + "\r\n"
+                + epilogue;
+            assert_eq!(parse(raw.as_bytes()).body_text, expected_text, "{raw:?}");
+            assert_eq!(
+                html_body(raw.as_bytes()).unwrap().0,
+                expected_html,
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_multipart_boundaries_do_not_supply_body_parts() {
+        for broken in [
+            "Content-Type: multipart/mixed\r\n\r\n--inner\r\nContent-Type: text/html\r\n\r\n<b>Lost inner body</b>",
+            "Content-Type: multipart/mixed; boundary=inner\r\n\r\nNo delimiter here",
+            "Content-Type: multipart/mixed; boundary=\"\"\r\n\r\nNo usable delimiter here",
+        ] {
+            let raw = multipart("mixed", "outer", &[VISIBLE_PLAIN, broken, VISIBLE_HTML]);
+            assert_eq!(parse(raw.as_bytes()).body_text, "Visible plain\nVisible HTML");
+            assert_eq!(
+                html_body(raw.as_bytes()).unwrap().0,
+                "<div style=\"white-space: pre-wrap\">Visible plain</div><b>Visible HTML</b>"
+            );
+            assert_eq!(parse(broken.as_bytes()).body_text, "");
+            assert_eq!(html_body(broken.as_bytes()), None);
+        }
+
+        let raw = b"Content-Type: multipart/mixed; boundary=repeat\r\n\r\n--repeat\r\n--repeat\r\nContent-Type: text/html\r\n\r\n<b>Visible HTML</b>\r\n--repeat--\r\n--repeat--\r\n";
+        assert_eq!(parse(raw).body_text, "Visible HTML");
+        assert_eq!(html_body(raw).unwrap().0, "<b>Visible HTML</b>");
+    }
+
+    #[test]
+    fn cid_images_removed_by_the_sanitizer_leave_downloadable_attachments() {
+        let image = "Content-Type: image/png\r\nContent-ID: <logo@x>\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0K";
+        for element in ["title", "foreignObject"] {
+            let html = format!(
+                "Content-Type: text/html\r\n\r\n<svg><{element}><img src=\"cid:logo@x\"></{element}></svg>"
+            );
+            let raw = multipart("related", "outer", &[&html, image]);
+            let raw = raw.as_bytes();
+            assert_eq!(html_body(raw).unwrap().0, "", "{element}");
+            let listed = attachments(raw);
+            assert_eq!(listed.len(), 1, "{element}");
+            assert!(!listed[0].inline, "{element}");
+            assert!(parse(raw).has_attachments, "{element}");
+        }
+    }
+
+    #[test]
+    fn cid_text_and_links_do_not_mark_attachments_inline() {
+        let html = "Content-Type: text/html\r\n\r\n<a href=\"cid:logo@x\">x</a> cid:logo@x";
+        let image = "Content-Type: image/png\r\nContent-ID: <logo@x>\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0K";
+        let raw = multipart("mixed", "outer", &[html, image]);
+        let listed = attachments(raw.as_bytes());
+        assert_eq!(listed.len(), 1);
+        assert!(!listed[0].inline);
+        assert!(parse(raw.as_bytes()).has_attachments);
+    }
+
+    #[test]
+    fn cid_attachment_reference_in_unselected_alternative_does_not_mark_inline() {
+        let html =
+            "Content-Type: text/html\r\n\r\n<b>Ignored HTML</b><img src=\"cid:logo@example.org\">";
+        let alternative = multipart("alternative", "inner", &[html, VISIBLE_HTML, VISIBLE_PLAIN]);
+        let image = "Content-Type: image/png\r\nContent-ID: <logo@example.org>\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0K";
+        let raw = multipart("mixed", "outer", &[&alternative, image]);
+        assert_eq!(html_body(raw.as_bytes()).unwrap().0, "<b>Visible HTML</b>");
+        let listed = attachments(raw.as_bytes());
+        assert_eq!(listed.len(), 1);
+        assert!(!listed[0].inline);
+        assert!(parse(raw.as_bytes()).has_attachments);
+    }
+
+    #[test]
+    fn only_the_displayed_attachment_is_inline_when_content_ids_match() {
+        let html = "Content-Type: text/html\r\n\r\n<img src=\"cid:logo@x\">";
+        let png = "Content-Type: image/png\r\nContent-ID: <logo@x>\r\nContent-Disposition: inline; filename=logo.png\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0K";
+        let gif = "Content-Type: image/gif\r\nContent-ID: <logo@x>\r\nContent-Disposition: inline; filename=logo.gif\r\nContent-Transfer-Encoding: base64\r\n\r\nR0lGODlh";
+        let alternative = multipart("alternative", "inner", &[png, gif]);
+        for raw in [
+            multipart("related", "outer", &[html, png, gif]),
+            multipart("mixed", "outer", &[html, &alternative]),
+        ] {
+            let raw = raw.as_bytes();
+            assert_eq!(
+                html_body(raw).unwrap().0,
+                "<img src=\"data:image/gif;base64,R0lGODlh\">"
+            );
+            let listed = attachments(raw);
+            assert_eq!(listed.len(), 2);
+            assert_eq!(
+                (listed[0].name.as_deref(), listed[0].inline),
+                (Some("logo.png"), false)
+            );
+            assert_eq!(
+                (listed[1].name.as_deref(), listed[1].inline),
+                (Some("logo.gif"), true)
+            );
+            assert!(parse(raw).has_attachments);
+            let (_, mime, bytes) = attachment(raw, listed[0].index).unwrap();
+            assert_eq!(mime, "image/png");
+            assert_eq!(bytes, b"\x89PNG\r\n");
+        }
+    }
+
+    #[test]
+    fn cid_prefix_from_later_html_leaf_does_not_hide_unreferenced_attachment() {
+        let second_html =
+            "Content-Type: text/html\r\n\r\n<img src=\"cid:logo@example.org.invalid\">";
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAen63NgAAAAASUVORK5CYII=";
+        let common = "Content-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n";
+        let unreferenced =
+            format!("{common}Content-ID: <logo@example.org>\r\nContent-Disposition: attachment; filename=unreferenced.png\r\n\r\n{png}");
+        let referenced =
+            format!("{common}Content-ID: <logo@example.org.invalid>\r\nContent-Disposition: inline; filename=referenced.png\r\n\r\n{png}");
+        let raw = multipart(
+            "mixed",
+            "outer",
+            &[VISIBLE_HTML, second_html, &unreferenced, &referenced],
+        );
+        let shown = html_body(raw.as_bytes()).unwrap().0;
+        let listed = attachments(raw.as_bytes());
+        assert_eq!(
+            (
+                listed
+                    .iter()
+                    .map(|a| (a.name.as_deref(), a.inline))
+                    .collect::<Vec<_>>(),
+                parse(raw.as_bytes()).has_attachments,
+                shown,
+            ),
+            (
+                vec![
+                    (Some("unreferenced.png"), false),
+                    (Some("referenced.png"), true)
+                ],
+                true,
+                format!("<b>Visible HTML</b><img src=\"data:image/png;base64,{png}\">"),
+            ),
+        );
+    }
+
+    #[test]
+    fn attached_multipart_does_not_supply_the_visible_html_body() {
+        let raw = ATTACHED_MULTIPART.as_bytes();
+        assert!(parse(raw).body_text.contains("VISIBLE PLAIN"));
+        assert_eq!(html_body(raw), None);
+    }
+
+    const ATTACHED_ALTERNATIVE: &str = "From: a@example.com\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/alternative; boundary=outer\r\n\r\n\
+--outer\r\nContent-Type: text/plain\r\n\
+Content-Disposition: attachment; filename=note.txt\r\n\r\nATTACHED PLAIN\r\n\
+--outer\r\nContent-Type: text/plain\r\n\r\nVISIBLE PLAIN\r\n--outer--\r\n";
+
+    #[test]
+    fn attached_alternative_does_not_supply_the_quoted_text() {
+        let raw = ATTACHED_ALTERNATIVE.as_bytes();
+        assert_eq!(html_body(raw), None);
+        assert!(
+            parse(raw).body_text.contains("VISIBLE PLAIN"),
+            "{:?}",
+            parse(raw).body_text
+        );
+    }
+
+    #[test]
+    fn mixed_body_preserves_order_and_escapes_plain_text() {
+        let plain =
+            "Content-Type: text/plain\r\n\r\nOrdinary <img src='https://plain.example/x'> & text";
+        let html = "Content-Type: text/html\r\n\r\n<b>Formatted body</b>";
+        let footer = "Content-Type: text/plain\r\n\r\nFooter";
+        let alternative = multipart("alternative", "inner", &[plain, html]);
+
+        let mixed = multipart("mixed", "outer", &[plain, html]);
+        let (shown, remote) = html_body(mixed.as_bytes()).unwrap();
+        assert!(
+            shown.contains("&lt;img") && shown.contains("&amp; text") && !shown.contains("<img"),
+            "{shown}"
+        );
+        assert!(shown.contains("white-space: pre-wrap"), "{shown}");
+        assert!(shown.find("Ordinary").unwrap() < shown.find("Formatted body").unwrap());
+        assert_eq!(remote, Remote::default());
+        let text = parse(mixed.as_bytes()).body_text;
+        assert!(text.contains("& text\nFormatted body"), "{text:?}");
+
+        let mixed = multipart("mixed", "outer", &[&alternative, footer]);
+        let shown = html_body(mixed.as_bytes()).unwrap().0;
+        assert!(shown.find("Formatted body").unwrap() < shown.find("Footer").unwrap());
+        assert!(!shown.contains("Ordinary"), "{shown}");
+        let text = parse(mixed.as_bytes()).body_text;
+        assert_eq!(
+            text,
+            "Ordinary <img src='https://plain.example/x'> & text\nFooter"
+        );
+    }
+
+    #[test]
+    fn related_start_overrides_first_child_in_an_alternative() {
+        let plain = "Content-Type: text/plain\r\n\r\nPlain fallback";
+        let html = "Content-Type: text/html\r\nContent-ID: <root@x>\r\n\r\n<p>Related body<img src=\"cid:logo@x\"></p>";
+        let image = "Content-Type: image/png\r\nContent-ID: <logo@x>\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0K";
+        for related in [
+            multipart("related", "inner", &[html, image]),
+            multipart("related", "inner", &[image, html]).replacen(
+                "boundary=inner",
+                "boundary=inner; start=\"<root@x>\"",
+                1,
+            ),
+        ] {
+            let alternative = multipart("alternative", "outer", &[plain, &related]);
+            let (shown, _) = html_body(alternative.as_bytes()).unwrap();
+            assert!(shown.contains("Related body"), "{shown}");
+            assert!(shown.contains("data:image/png;base64,iVBORw0K"), "{shown}");
+            assert_eq!(parse(alternative.as_bytes()).body_text, "Plain fallback");
+        }
+    }
+
+    #[test]
+    fn alternative_chooses_last_supported_part_for_each_rendering() {
+        let first = "Content-Type: text/html\r\n\r\n<b>Earlier HTML</b>";
+        let plain = "Content-Type: text/plain\r\n\r\nPlain fallback";
+        let html = "Content-Type: text/html\r\n\r\n<b>Latest HTML</b>";
+        let calendar = "Content-Type: text/calendar\r\n\r\nCalendar data";
+        let alternative = multipart("alternative", "outer", &[first, plain, html, calendar]);
+        assert_eq!(
+            html_body(alternative.as_bytes()).unwrap().0,
+            "<b>Latest HTML</b>"
+        );
+        assert_eq!(parse(alternative.as_bytes()).body_text, "Plain fallback");
+    }
+
+    #[test]
+    fn attached_messages_and_single_part_attachments_are_excluded() {
+        let plain = "Content-Type: text/plain\r\n\r\nOuter body";
+        let attached_message = "Content-Type: message/rfc822\r\nContent-Disposition: attachment\r\n\r\nSubject: Attached\r\nContent-Type: text/html\r\n\r\n<b>Attached body</b>";
+        let mixed = multipart("mixed", "outer", &[plain, attached_message]);
+        assert_eq!(html_body(mixed.as_bytes()), None);
+        assert_eq!(parse(mixed.as_bytes()).body_text, "Outer body");
+        let listed = attachments(mixed.as_bytes());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].mime, "message/rfc822");
+        assert!(!listed[0].inline);
+
+        let attached_plain =
+            b"Content-Type: text/plain\r\nContent-Disposition: attachment\r\n\r\nAttached body";
+        assert_eq!(html_body(attached_plain), None);
+        assert_eq!(parse(attached_plain).body_text, "");
+    }
+
+    #[test]
+    fn mixed_html_merges_remote_counts_and_marks_images_from_later_leaves() {
+        let first = "Content-Type: text/html\r\n\r\n<img src=\"https://host.example/a\"><img width=\"1\" src=\"https://pixel.example/a\">";
+        let second = "Content-Type: text/html\r\n\r\n<img src=\"https://host.example/b\"><img width=\"1\" src=\"https://pixel.example/b\"><img src=\"cid:logo@x\">";
+        let image = "Content-Type: image/png\r\nContent-ID: <logo@x>\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0K";
+        let mixed = multipart("mixed", "outer", &[first, second, image]);
+        let (shown, remote) = html_body(mixed.as_bytes()).unwrap();
+        assert_eq!(remote.hosts, [("host.example".into(), 2)].into());
+        assert_eq!(remote.pixels, 2);
+        assert!(shown.contains("data:image/png;base64,iVBORw0K"), "{shown}");
+        assert!(!shown.contains("cid:"), "{shown}");
+        let listed = attachments(mixed.as_bytes());
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].inline);
+    }
+
+    #[test]
+    fn deeply_nested_mixed_body_is_bounded() {
+        std::thread::Builder::new()
+            .name("deep-multipart".into())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let depth = 100_000;
+                let raw = deep_multipart(depth);
+                let message = MessageParser::new().parse(raw.as_bytes()).unwrap();
+                assert_eq!(message.parts.len(), depth + 1);
+                assert!(matches!(message.parts[depth].body, PartType::Html(_)));
+                drop(message);
+
+                assert_eq!(html_body(raw.as_bytes()), None);
+                assert_eq!(parse(raw.as_bytes()).body_text, "");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn deep_multipart(depth: usize) -> String {
+        use std::fmt::Write as _;
+
+        let mut raw = String::new();
+        for level in 0..depth {
+            write!(
+                raw,
+                "Content-Type: multipart/mixed; boundary=b{level:06}\r\n\r\n--b{level:06}\r\n"
+            )
+            .unwrap();
+        }
+        raw.push_str("Content-Type: text/html\r\n\r\n<p>Deep</p>\r\n");
+        for level in (0..depth).rev() {
+            write!(raw, "--b{level:06}--\r\n").unwrap();
+        }
+        raw
     }
 
     #[test]
