@@ -245,7 +245,9 @@ data_dir: /var/lib/uplink
 send_delay_secs: 10
 
 # The home view's buckets (§12.13), top to bottom, each a query (§8.7):
-# an item is in the first that matches it; `badge` shows it on the app's
+# names are unique ignoring case and cannot contain NUL. Queries cannot
+# use `bucket:`.
+# An item is in the first that matches it. `badge` shows it on the app's
 # icon and in the nav (§12.14), and says how what comes into it notifies
 # (§12.16): `alert`, a red count, interrupting; `count`, a count in the
 # accent colour, quietly; `dot`, a dot while any is unseen, not at all.
@@ -369,9 +371,10 @@ an address (`bob`), or a domain with an `@`, is refused. Identities are
 of the accounts section, so changing them needs a restart (§3.3).
 
 An empty or missing file is refused with a pointer to `uplink init`;
-buckets without a name or a query, of a name another has, or whose query
-is not of the language are refused too. Unknown fields are refused, so a
-field that went away (`data.root`,
+buckets without a name or a query, with names that repeat ignoring case,
+with a NUL in their name, or with invalid queries are refused too. A
+bucket's query cannot use `bucket:`, even inside `has:(…)`. Unknown fields
+are refused, so a field that went away (`data.root`,
 `master_key_file`, `token_file`, `state_dir`, in configurations written
 before these were derived) is reported rather than ignored.
 
@@ -1297,12 +1300,15 @@ The server keeps, of each listing, its query, its size, the items it
 lists, and what changed of the items since (`Changed`, of the events of
 the entries committed: mail by its entries, rooms, to-dos; the events,
 named only by their calendars, whole; of none, a draft's keystrokes);
-the session keeps, of each window, its size and the items it last sent.
+the session keeps, of each window, its size, the items it last sent and
+their scope.
 As entries come, the server lists each listing again as of then, and,
 for each window of it that changed, the session sends `WindowChanged {
-subscription, change }`, of the window's first items, after the entries
-it reflects. Of what it held, it checks again only what changed: what the query matches of
-it (of mail, of the conversations of the entries named; of a query
+subscription, change, scope }` after the entries it reflects. The scope
+is sent with every item-window update, including when it changes on its
+own, so the client opens conversations using the current listing's scope.
+Of what it held, it checks again only what changed: what the query matches
+of it (of mail, of the conversations of the entries named; of a query
 naming a space, its rooms whole, as a room changed may change which
 rooms it holds) takes its place, of as many as the window holds (and
 one too many, to know if there are more), and what the query no longer
@@ -1315,8 +1321,11 @@ of every query, its to-dos (into `due:today`) and events (as of now)
 whole, and of a query bounded by a time (`newer_than:`), its mail and
 rooms whole too. After an event the log does not name items by (entries
 removed, a label list changed, a place seen, §12.15), it lists each
-whole. It
-lists them one at a time, in turn, those wanted first (new, or
+whole. Each listing records the Home configuration used to resolve
+its query. When next listed under a different configuration, it is listed
+whole. `HomeChanged` makes every window due for a full relist. The server
+checks pending notices before choosing each listing job. It lists
+windows one at a time, in turn, those wanted first (new, or
 widened), then those due longest, each due once however many entries
 came; a listing reads what changed, not the window. So the client
 needs no reloads, and neither judges what a query matches, nor
@@ -1341,7 +1350,7 @@ message, and what is read, archived, redacted or seen leaves.
 Windows are of their connection. On a new one, resumed or not, the
 client subscribes anew, from the first page: what it had of them is
 void, and replaced (from the listing, if it is kept). A listing that
-fails to list again, as a label it names was deleted, ends the sessions
+fails to list again because a label or bucket it names was deleted ends the sessions
 of its windows (1011); subscribing anew lists anew, and is then
 `Invalid`, which the client shows.
 
@@ -2492,7 +2501,14 @@ parentheses combine them, uppercase so that "or" is a word. Operators:
 `category:` (Gmail's), `has:attachment`, `account:` (id or address),
 `after:`/`before:` (a date, `2026-11-09` or `2026/11/9`, UTC),
 `newer_than:`/`older_than:` (`3d`, `2w`, `6m` of 30 days, `1y` of 365),
-`larger:`/`smaller:` (bytes, or K, M, G of 1024), and `id:`/`rfc822msgid:`.
+`larger:`/`smaller:` (bytes, or K, M, G of 1024), `id:`/`rfc822msgid:`,
+and `bucket:` (a Home bucket by name, ignoring case). The server expands
+`bucket:Name` to what Home lists under that name, excluding earlier buckets
+(§12.13), evaluated at the same time as the rest of the query. Missing names
+inside the expansion match nothing under Home's rules. A missing bucket
+is an error except under `unknown: false`, when it matches nothing.
+A bucket's own query cannot use `bucket:`. `SearchRoom` resolves it and
+the mail-only `ListEntries` refuses it.
 `has:(…)` is of the conversation, not the entry: true of each of its
 entries if one of them (an entry of its thread, or, of none, itself)
 matches the query it holds, as that query alone would find them, its
@@ -2597,8 +2613,17 @@ and the latest of them), and opens that search of it (§12.11). Else
 (`is:unread`, `is:new`, `is:mention`, `is:notifying` alone, as home's
 buckets have them), as one its own terms decide, it has none: the room
 is what was found, and opens itself, at what is new. The
-search box at the top searches everything this way, but in a room,
-where it searches the room's messages (§12.11): the search page lists
+search box at the top searches the current room's messages in a room
+(§12.11). On a label or folder, All inboxes, All Mail, a search or To-dos,
+it starts with the list's query and a trailing space. A search with a
+top-level `OR` starts in parentheses so appended terms narrow every
+alternative. Each destination fills the box anew, including Back and
+Forward to the same URL. Submitting the current search resets the box
+without adding a duplicate history entry. Focus puts the caret at the
+end so typing narrows the list.
+Home has several buckets, Drafts and History show things outside the query
+language, and Calendar shows a time grid, so those views start empty. Clear the box outside a room to
+search everything. The search page lists
 every kind in mail's list, each row a link to its item; it lists again
 when rooms, to-dos or calendars change, as it does when mail does. Today, which `due:` and
 `is:overdue` count from, is the server's, of UTC (`uplink_query::today`)
@@ -4513,7 +4538,8 @@ show: the server's changes apply to it, focus and selection staying on
 their rows, and focus moving to the next one if its own left (or the
 last). The conversation open stays listed where it was while it leaves
 the window (reading it takes it out of an unread search, unstarring out
-of the starred), as Gmail keeps it, and leaves once closed. A list left
+of the starred). It keeps the scope it last had in the window and leaves
+once closed. A list left
 stays subscribed to for five minutes, the five left last at most, with
 its focus and where it was scrolled: gone back to (from the toolbar, a
 key, or the browser's Back), it shows at once, as it is now, where it
@@ -4697,8 +4723,9 @@ buttons.
   where a search of everything opens a room found by its messages)
   shows a search of the room's messages (`SearchRoom`, of the query
   language) in the panel, over any other, which closing it shows again:
-  the messages found, newest first, by sender and time, the words and
-  phrases sought marked, more on request; a click shows one
+  the messages found, newest first, by sender and time, with the words
+  and phrases sought marked, including those from expanded `bucket:`
+  queries. More are available on request. A click shows a message
   in the timeline (loading earlier pages until it is, then scrolling to
   it and highlighting it), or one of a thread in its thread. One panel
   shows at a time: the room's info, a member's profile, a thread, or a
@@ -4880,11 +4907,13 @@ A message from a thread has the thread icon (`RoomPreview.thread_root`);
 found by its messages, how
 many, and the latest of them, as a search of particular messages has them); it shows 20 at most (the
 `limit`), its count saying `20+` when there are more, with a link "Show all"
-to the bucket's query as a search; its heading links there too, however
-many it shows, to work through the bucket as a list. Mail opens within that search, so `j`
+to the `bucket:Name` search. Its heading links there too, however many
+it shows. Mail opens at `/search/bucket:Name/:entry?from=home` with the
+query URL-encoded, so `j`
 and `k` go through the bucket's mail, and its list is home: back to the
 list (`u`, Esc, or once archived) goes home (the search's path marks it
-`?from=home`); a room opens itself (found by particular messages, with that search of it), a to-do its
+`?from=home`). A room found by particular messages opens the
+`bucket:Name` search in that room. Other rooms open at their timelines, a to-do its
 message or the to-dos, an event its day. The keys act on any row: `j`/`k`
 move the cursor, which stays on its row while home is left and comes
 back (a row that goes gives it to the next one shown, or else the last), `o`/Enter open, `e` is done with it (archives mail, marks a room
