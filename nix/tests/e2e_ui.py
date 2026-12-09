@@ -452,8 +452,16 @@ def label(page):
 
 
 def search(page):
-    """Searches for a word in one message's body, and reloads the result."""
+    """Narrows the Inbox, then searches globally and reloads the result."""
     page.keyboard.press("/")
+    expect(page.get_by_role("searchbox", name="Search")).to_have_value("is:mail in:inbox ")
+    page.keyboard.type("quixot")
+    page.keyboard.press("Enter")
+    page.wait_for_url("**/search/is%3Amail%20in%3Ainbox%20quixot")
+    expect(page.get_by_text("Nothing found.", exact=True)).to_be_visible()
+
+    page.keyboard.press("/")
+    page.keyboard.press("Control+a")
     page.keyboard.type("quixot")
     page.keyboard.press("Enter")
     rows = page.get_by_role("listbox", name="Messages").get_by_role("option")
@@ -469,6 +477,8 @@ def search(page):
 def reply(page):
     """Finds the (archived) lunch message, replies to it, and sends."""
     page.keyboard.press("/")
+    expect(page.get_by_role("searchbox", name="Search")).to_have_value("is:mail in:inbox ")
+    page.keyboard.press("Control+a")
     page.keyboard.type("quixot")
     page.keyboard.press("Enter")
     expect(page.get_by_role("listbox", name="Messages").get_by_role("option")).to_have_count(1)
