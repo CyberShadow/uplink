@@ -46,11 +46,65 @@ pub struct Items {
     mail_accounts: Vec<mail::ConfiguredAccount>,
     rooms: Arc<RoomsView>,
     /// As configured, top to bottom; configured anew on reload.
-    home: Arc<ArcSwap<Vec<HomeBucket>>>,
+    home: Arc<ArcSwap<Home>>,
     /// As configured with them.
     notifications: Arc<ArcSwap<Notifications>>,
     /// What sessions attend, which is seen (SPEC §12.15).
     attended: watch::Receiver<Attended>,
+}
+
+/// Home's buckets as configured, and which configuration they are.
+struct Home {
+    generation: u64,
+    buckets: Vec<HomeBucket>,
+}
+
+impl Home {
+    fn resolve(&self, said: &Query, unknown: UnknownNames, now: i64) -> Result<Query, ServerError> {
+        let buckets = std::cell::OnceCell::new();
+        uplink_query::resolve(said.clone(), &|name| {
+            let name_key = name.to_lowercase();
+            match buckets
+                .get_or_init(|| self.buckets(now))
+                .iter()
+                .find(|bucket| bucket.name.to_lowercase() == name_key)
+            {
+                Some(bucket) => Ok(bucket.query.clone()),
+                None => match unknown {
+                    UnknownNames::Invalid => {
+                        Err(uplink_query::Invalid(format!("no bucket {name}")))
+                    }
+                    UnknownNames::False => Ok(Query::Or(vec![])),
+                },
+            }
+        })
+        .map_err(|e| invalid(e.0))
+    }
+
+    /// The buckets, each with its query less the items of those before
+    /// it (`-has:(…)`, not `-(…)`, which is of each message: a room with
+    /// a message of an earlier bucket and one not would be in both): so an
+    /// item is in the first that matches it. This is also what `bucket:` expands to.
+    fn buckets(&self, now: i64) -> Vec<Bucket> {
+        let mut before: Vec<String> = vec![];
+        let mut buckets = vec![];
+        for bucket in &self.buckets {
+            let text = std::iter::once(format!("({})", bucket.query))
+                .chain(before.iter().map(|q| format!("-has:({q})")))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let query = uplink_query::parse(&text, now)
+                .expect("buckets' queries are checked as configured, so parse in parentheses");
+            before.push(bucket.query.clone());
+            buckets.push(Bucket {
+                name: bucket.name.clone(),
+                badge: bucket.badge,
+                text,
+                query,
+            });
+        }
+        buckets
+    }
 }
 
 /// A bucket of the home view, its query less those before it.
@@ -414,7 +468,10 @@ impl Items {
             reader: Reader::pool(readers),
             mail_accounts,
             rooms,
-            home: Arc::new(ArcSwap::from_pointee(home)),
+            home: Arc::new(ArcSwap::from_pointee(Home {
+                generation: 0,
+                buckets: home,
+            })),
             notifications: Arc::new(ArcSwap::from_pointee(notifications)),
             attended,
         }
@@ -429,40 +486,21 @@ impl Items {
     pub fn query(&self, text: &str) -> Result<Query, ServerError> {
         let now = now();
         let said = uplink_query::parse(text, now).map_err(|e| invalid(e.0))?;
-        self.resolve(&said, UnknownNames::Invalid, now)
-    }
-
-    fn resolve(&self, said: &Query, unknown: UnknownNames, now: i64) -> Result<Query, ServerError> {
-        let buckets = std::cell::OnceCell::new();
-        uplink_query::resolve(said.clone(), &|name| {
-            let name_key = name.to_lowercase();
-            match buckets
-                .get_or_init(|| self.buckets(now))
-                .iter()
-                .find(|bucket| bucket.name.to_lowercase() == name_key)
-            {
-                Some(bucket) => Ok(bucket.query.clone()),
-                None => match unknown {
-                    UnknownNames::Invalid => {
-                        Err(uplink_query::Invalid(format!("no bucket {name}")))
-                    }
-                    UnknownNames::False => Ok(Query::Or(vec![])),
-                },
-            }
-        })
-        .map_err(|e| invalid(e.0))
+        let home = self.home.load_full();
+        home.resolve(&said, UnknownNames::Invalid, now)
     }
 
     /// How many conversations `query` lists, as `list` lists them.
     pub async fn count(&self, query: String) -> Response {
         let now = now();
         let said = uplink_query::parse(&query, now).map_err(|e| invalid(e.0))?;
+        let home = self.home.load_full();
         let this = self.clone();
         self.reader
             .read(move |conn| {
                 let tx = conn.transaction().map_err(|e| internal(e.into()))?;
                 this.check_names(&tx, &said)?;
-                let query = this.resolve(&said, UnknownNames::Invalid, now)?;
+                let query = home.resolve(&said, UnknownNames::Invalid, now)?;
                 let count = mail::count(&tx, &this.mail_accounts, &query, Unknown::False)
                     .map_err(list_error)?;
                 Ok(ServerResponse::ConversationCount { count })
@@ -475,26 +513,36 @@ impl Items {
     pub async fn matching(&self, query: String) -> Result<Vec<Vec<EntryId>>, ServerError> {
         let now = now();
         let said = uplink_query::parse(&query, now).map_err(|e| invalid(e.0))?;
+        let home = self.home.load_full();
         let this = self.clone();
         self.reader
             .read(move |conn| {
                 let tx = conn.transaction().map_err(|e| internal(e.into()))?;
                 this.check_names(&tx, &said)?;
-                let query = this.resolve(&said, UnknownNames::Invalid, now)?;
+                let query = home.resolve(&said, UnknownNames::Invalid, now)?;
                 mail::matching(&tx, &this.mail_accounts, &query, Unknown::False).map_err(list_error)
             })
             .await
     }
 
     pub fn configure_home(&self, home: Vec<HomeBucket>, notifications: Notifications) {
-        self.home.store(Arc::new(home));
+        self.home.rcu(|was| Home {
+            generation: was.generation + 1,
+            buckets: home.clone(),
+        });
         self.notifications.store(Arc::new(notifications));
     }
 
     pub async fn list(&self, query: String, after: Option<ItemPosition>, limit: u32) -> Response {
         checked(limit)?;
         let (as_of, page, partial_rooms) = self
-            .read_page(query, UnknownNames::Invalid, after, limit)
+            .read_page(
+                self.home.load_full(),
+                query,
+                UnknownNames::Invalid,
+                after,
+                limit,
+            )
             .await?;
         Ok(ServerResponse::Items {
             as_of,
@@ -506,36 +554,42 @@ impl Items {
     }
 
     /// A subscription's window (SPEC §5.7): the first `limit` items of
-    /// what `query` matches, as `list` lists them, however many. Of what
-    /// it `held`, only what `changed` is checked again: what the query
-    /// matches of it now takes its place, and what it no longer matches
-    /// leaves, which more after it replaces.
+    /// what `query` matches, as `list` lists them, however many. Under the
+    /// same Home configuration, it checks what `changed` since the
+    /// previous listing. Items that still match take their place, and
+    /// later matches fill the space left by items that no longer match.
     pub async fn window(
         &self,
         query: String,
         unknown: UnknownNames,
         limit: u32,
-        held: uplink_realtime::Held,
+        held: Option<uplink_realtime::Held>,
         changed: Changed,
     ) -> Result<Listing<Item>, ServerError> {
-        if changed.everything {
-            // One too many: the first after those listed.
-            let (as_of, mut page, partial_rooms) =
-                self.read_page(query, unknown, None, limit + 1).await?;
-            let next = after(&mut page.items, limit);
-            return Ok(Listing {
-                as_of,
-                listed: page.items,
-                next,
-                scope: page.scope,
-                partial_rooms,
-            });
-        }
+        let home = self.home.load_full();
+        let held = match held {
+            Some(held) if !changed.everything && held.home == home.generation => held,
+            _ => {
+                // One too many: the first after those listed.
+                let (as_of, mut page, partial_rooms) = self
+                    .read_page(home.clone(), query, unknown, None, limit + 1)
+                    .await?;
+                let next = after(&mut page.items, limit);
+                return Ok(Listing {
+                    as_of,
+                    home: home.generation,
+                    listed: page.items,
+                    next,
+                    scope: page.scope,
+                    partial_rooms,
+                });
+            }
+        };
         let now = now();
         let today = uplink_query::today(now);
         // It listed, so it parses; its names were known then.
         let said = uplink_query::parse(&query, now).map_err(|e| invalid(e.0))?;
-        let query = self.resolve(&said, unknown, now)?;
+        let query = home.resolve(&said, unknown, now)?;
         let this = self.clone();
         self.reader
             .read(move |conn| {
@@ -656,6 +710,7 @@ impl Items {
                 };
                 Ok(Listing {
                     as_of,
+                    home: home.generation,
                     listed: items,
                     next,
                     scope,
@@ -667,6 +722,7 @@ impl Items {
 
     async fn read_page(
         &self,
+        home: Arc<Home>,
         query: String,
         unknown: UnknownNames,
         after: Option<ItemPosition>,
@@ -683,7 +739,7 @@ impl Items {
                     UnknownNames::Invalid => this.check_names(&tx, &said)?,
                     UnknownNames::False => {}
                 }
-                let query = this.resolve(&said, unknown, now)?;
+                let query = home.resolve(&said, unknown, now)?;
                 let rooms = Rooms::of(&this.rooms, &tx).map_err(internal)?;
                 let as_of = rooms.as_of();
                 let others = others(&tx, &rooms, &query, today, now)?;
@@ -702,7 +758,8 @@ impl Items {
     /// false in it, not an error: the default buckets name Gmail's labels
     /// and Element's tags, which an account may lack.
     pub fn home(&self) -> Response {
-        let buckets = self.buckets(now());
+        let home = self.home.load_full();
+        let buckets = home.buckets(now());
         let notifying = notifying(&buckets);
         Ok(ServerResponse::Home {
             buckets: buckets
@@ -721,7 +778,8 @@ impl Items {
     /// The windows home subscribes to, as `home` says them, of as many as
     /// it shows: kept listed, so that home shows at once (SPEC §12.13).
     pub fn pins(&self) -> Vec<(Key, u32)> {
-        let buckets = self.buckets(now());
+        let home = self.home.load_full();
+        let buckets = home.buckets(now());
         let limit = self.notifications.load().limit;
         notifying(&buckets)
             .into_iter()
@@ -747,7 +805,8 @@ impl Items {
     pub async fn badged(&self) -> Result<(Badged, Badges), ServerError> {
         let now = now();
         let today = uplink_query::today(now);
-        let buckets: Vec<_> = self
+        let home = self.home.load_full();
+        let buckets: Vec<_> = home
             .buckets(now)
             .into_iter()
             .filter_map(|bucket| Some((bucket.badge?, bucket)))
@@ -845,6 +904,7 @@ impl Items {
     ) -> Result<Listing<Unseen>, ServerError> {
         let now = now();
         let said = uplink_query::parse(&query, now).map_err(|e| invalid(e.0))?;
+        let configuration = self.home.load_full();
         let this = self.clone();
         let attended = self.attended();
         self.reader
@@ -854,7 +914,7 @@ impl Items {
                     UnknownNames::Invalid => this.check_names(&tx, &said)?,
                     UnknownNames::False => {}
                 }
-                let query = this.resolve(&said, unknown, now)?;
+                let query = configuration.resolve(&said, unknown, now)?;
                 let rooms = Rooms::of(&this.rooms, &tx).map_err(internal)?;
                 let seen = Seen::load(&tx, &attended).map_err(internal)?;
                 // One too many of each: the first after those listed is
@@ -902,6 +962,7 @@ impl Items {
                 let next = after(&mut unseen, limit);
                 Ok(Listing {
                     as_of: rooms.as_of(),
+                    home: configuration.generation,
                     listed: unseen,
                     next,
                     scope: (),
@@ -952,31 +1013,6 @@ impl Items {
             todos: others.todos.iter().map(|todo| todo.id).collect(),
             events: others.events.iter().map(|event| event.id).collect(),
         })
-    }
-
-    /// The buckets, each with its query less the items of those before
-    /// it (`-has:(…)`, not `-(…)`, which is of each message: a room with
-    /// a message of an earlier bucket and one not would be in both): so an
-    /// item is in the first that matches it. This is also what `bucket:` expands to.
-    fn buckets(&self, now: i64) -> Vec<Bucket> {
-        let mut before: Vec<String> = vec![];
-        let mut buckets = vec![];
-        for bucket in self.home.load_full().iter() {
-            let text = std::iter::once(format!("({})", bucket.query))
-                .chain(before.iter().map(|q| format!("-has:({q})")))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let query = uplink_query::parse(&text, now)
-                .expect("buckets' queries are checked as configured, so parse in parentheses");
-            before.push(bucket.query.clone());
-            buckets.push(Bucket {
-                name: bucket.name.clone(),
-                badge: bucket.badge,
-                text,
-                query,
-            });
-        }
-        buckets
     }
 
     /// The page of what `query` matches, mail and `others`, after `after`:
@@ -1406,11 +1442,7 @@ mod tests {
             ];
             let mut windows = vec![];
             for query in queries {
-                let held = uplink_realtime::Held {
-                    items: vec![],
-                    next: None,
-                    partial_rooms: vec![],
-                };
+                let held = None;
                 let listing = items
                     .window(
                         query.into(),
@@ -1443,11 +1475,12 @@ mod tests {
             }
             let before = work.steps();
             for (query, listing) in queries.iter().zip(windows) {
-                let held = uplink_realtime::Held {
+                let held = Some(uplink_realtime::Held {
+                    home: listing.home,
                     items: listing.listed,
                     next: listing.next.clone(),
                     partial_rooms: listing.partial_rooms.clone(),
-                };
+                });
                 items
                     .window(
                         (*query).into(),
@@ -1603,11 +1636,7 @@ mod tests {
         let window = |query: &str, limit, held, changed| {
             items.window(query.into(), UnknownNames::False, limit, held, changed)
         };
-        let anew = || uplink_realtime::Held {
-            items: vec![],
-            next: None,
-            partial_rooms: vec![],
-        };
+
         let mut windows = vec![];
         for (query, limit) in [
             ("is:unread", 2),
@@ -1616,7 +1645,7 @@ mod tests {
             ("is:unread OR is:todo", 4),
             ("label:INBOX", 3),
         ] {
-            let listing = window(query, limit, anew(), Changed::everything())
+            let listing = window(query, limit, None, Changed::everything())
                 .await
                 .unwrap();
             windows.push((query, limit, listing));
@@ -1746,13 +1775,14 @@ mod tests {
             }
             assert!(!changed.everything, "step {step}");
             for (query, limit, listing) in &mut windows {
-                let held = uplink_realtime::Held {
+                let held = Some(uplink_realtime::Held {
+                    home: listing.home,
                     items: listing.listed.clone(),
                     next: listing.next.clone(),
                     partial_rooms: listing.partial_rooms.clone(),
-                };
+                });
                 let kept = window(query, *limit, held, changed.clone()).await.unwrap();
-                let listed = window(query, *limit, anew(), Changed::everything())
+                let listed = window(query, *limit, None, Changed::everything())
                     .await
                     .unwrap();
                 let keys = |l: &Listing<Item>| l.listed.iter().map(Item::key).collect::<Vec<_>>();
@@ -1781,7 +1811,7 @@ mod tests {
         assert!(badged.badges().marks.home.count > 0);
         assert!(left > 0, "items left windows");
         // An empty window, and more come at once than it holds.
-        let listing = window("label:SPAM", 2, anew(), Changed::everything())
+        let listing = window("label:SPAM", 2, None, Changed::everything())
             .await
             .unwrap();
         assert!(listing.listed.is_empty());
@@ -1796,11 +1826,12 @@ mod tests {
         while let Ok(entry) = entries.try_recv() {
             changed.came(&entry);
         }
-        let held = uplink_realtime::Held {
+        let held = Some(uplink_realtime::Held {
+            home: listing.home,
             items: listing.listed,
             next: listing.next.clone(),
             partial_rooms: listing.partial_rooms.clone(),
-        };
+        });
         let kept = window("label:SPAM", 2, held, changed).await.unwrap();
         assert_eq!(kept.listed.len(), 2);
         assert!(kept.next.is_some());
@@ -1902,16 +1933,12 @@ mod tests {
         let window = |query: &str, held, changed| {
             items.window(query.into(), UnknownNames::False, 10, held, changed)
         };
-        let anew = || uplink_realtime::Held {
-            items: vec![],
-            next: None,
-            partial_rooms: vec![],
-        };
+
         let mut listed = vec![];
         for query in queries {
-            listed.push(window(query, anew(), Changed::everything()).await.unwrap());
+            listed.push(window(query, None, Changed::everything()).await.unwrap());
         }
-        let today = window("bucket:Today", anew(), Changed::everything())
+        let today = window("bucket:Today", None, Changed::everything())
             .await
             .unwrap();
         assert!(today.listed.is_empty());
@@ -1928,23 +1955,25 @@ mod tests {
             ))
             .unwrap();
         for (query, listing) in queries.iter().zip(listed) {
-            let held = uplink_realtime::Held {
+            let held = Some(uplink_realtime::Held {
+                home: listing.home,
                 items: listing.listed.clone(),
                 next: listing.next.clone(),
                 partial_rooms: listing.partial_rooms.clone(),
-            };
+            });
             let kept = window(query, held, Changed::time()).await.unwrap();
-            let anew = window(query, anew(), Changed::everything()).await.unwrap();
+            let anew = window(query, None, Changed::everything()).await.unwrap();
             assert_ne!(kept.listed, listing.listed, "{query}: time moved it");
             assert_eq!(kept.listed, anew.listed, "{query}");
         }
         let kept_today = window(
             "bucket:Today",
-            uplink_realtime::Held {
+            Some(uplink_realtime::Held {
+                home: today.home,
                 items: today.listed,
                 next: today.next,
                 partial_rooms: today.partial_rooms,
-            },
+            }),
             Changed::time(),
         )
         .await
@@ -1952,7 +1981,7 @@ mod tests {
         let ServerResponse::Home { buckets, .. } = items.home().unwrap() else {
             panic!("expected home buckets");
         };
-        let today = window(&buckets[0].query, anew(), Changed::everything())
+        let today = window(&buckets[0].query, None, Changed::everything())
             .await
             .unwrap();
         assert_eq!(today.listed.len(), 1);
@@ -2408,11 +2437,7 @@ mod tests {
                     bucket.query.clone(),
                     UnknownNames::False,
                     10,
-                    uplink_realtime::Held {
-                        items: vec![],
-                        next: None,
-                        partial_rooms: vec![],
-                    },
+                    None,
                     Changed::everything(),
                 )
                 .await
@@ -2457,11 +2482,7 @@ mod tests {
                     buckets[2].query.clone(),
                     UnknownNames::Invalid,
                     10,
-                    uplink_realtime::Held {
-                        items: vec![],
-                        next: None,
-                        partial_rooms: vec![],
-                    },
+                    None,
                     Changed::everything()
                 )
                 .await
@@ -2471,11 +2492,6 @@ mod tests {
             "no label or tag nowhere"
         );
 
-        let anew = || uplink_realtime::Held {
-            items: vec![],
-            next: None,
-            partial_rooms: vec![],
-        };
         let window = |query: &str, unknown, held, changed| {
             items.window(query.into(), unknown, 10, held, changed)
         };
@@ -2500,7 +2516,7 @@ mod tests {
             window(
                 "bucket:Nope",
                 UnknownNames::Invalid,
-                anew(),
+                None,
                 Changed::everything(),
             )
             .await
@@ -2513,7 +2529,7 @@ mod tests {
         let missing = window(
             "bucket:Nope",
             UnknownNames::False,
-            anew(),
+            None,
             Changed::everything(),
         )
         .await
@@ -2524,7 +2540,7 @@ mod tests {
         let alias = window(
             "bucket:Rent",
             UnknownNames::Invalid,
-            anew(),
+            None,
             Changed::everything(),
         )
         .await
@@ -2546,10 +2562,13 @@ mod tests {
             todos: vec![todo.id],
             ..Changed::default()
         };
-        let held = |listing: &Listing<Item>| uplink_realtime::Held {
-            items: listing.listed.clone(),
-            next: listing.next.clone(),
-            partial_rooms: listing.partial_rooms.clone(),
+        let held = |listing: &Listing<Item>| {
+            Some(uplink_realtime::Held {
+                home: listing.home,
+                items: listing.listed.clone(),
+                next: listing.next.clone(),
+                partial_rooms: listing.partial_rooms.clone(),
+            })
         };
         let kept = window(
             "bucket:Rent",
@@ -2573,6 +2592,58 @@ mod tests {
         );
         assert_eq!(kept.listed, kept_expanded.listed);
         assert_eq!(kept.next, kept_expanded.next);
+
+        // A job chosen under the old definition can start before any reload notice.
+        items.configure_home(
+            vec![
+                bucket("Now", "is:invite", Some(Badge::Alert)),
+                bucket("Rent", "milk", Some(Badge::Count)),
+                bucket("Else", "tag:nowhere OR is:todo", Some(Badge::Dot)),
+            ],
+            NOTIFICATIONS,
+        );
+        let fresh = window(
+            "bucket:Rent",
+            UnknownNames::Invalid,
+            None,
+            Changed::everything(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fresh.listed.iter().map(name).collect::<Vec<_>>(),
+            ["Buy milk"]
+        );
+        assert_ne!(fresh.home, kept.home);
+        let Item::Todo { todo: milk } = &fresh.listed[0] else {
+            panic!("expected a to-do");
+        };
+        let invalid = UnknownNames::Invalid;
+        for (limit, changed) in [
+            (20, Changed::default()),
+            (
+                10,
+                Changed {
+                    todos: vec![milk.id],
+                    ..Changed::default()
+                },
+            ),
+        ] {
+            let relisted = items
+                .window("bucket:Rent".into(), invalid, limit, held(&kept), changed)
+                .await
+                .unwrap();
+            assert_eq!(relisted.listed, fresh.listed);
+            assert_eq!(relisted.scope, fresh.scope);
+            assert_eq!(relisted.next, fresh.next);
+            assert_eq!(relisted.home, fresh.home);
+        }
+        let mut restamped = held(&kept).unwrap();
+        restamped.home = fresh.home;
+        let incremental = window("bucket:Rent", invalid, Some(restamped), Changed::default())
+            .await
+            .unwrap();
+        assert_eq!(incremental.listed, kept.listed);
 
         items.configure_home(
             vec![

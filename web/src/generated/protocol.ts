@@ -24,7 +24,7 @@ export type WsServerMsg = { "type": "pong", seq: number, } | { "type": "welcome"
 /**
  * The most recent entry at the time of `Hello`.
  */
-cursor: TxLogId, resumed: boolean, } | { "type": "response", request_id: number, body: ServerResponse, } | { "type": "request_failed", request_id: number, error: ServerError, } | { "type": "entry", entry: LogEntry, } | { "type": "badges", badges: Badges, } | { "type": "notice", notice: Notice, } | { "type": "window_changed", subscription: SubscriptionId, change: WindowChange<Item>, } | { "type": "unseen_changed", subscription: SubscriptionId, change: WindowChange<Unseen>, };
+cursor: TxLogId, resumed: boolean, } | { "type": "response", request_id: number, body: ServerResponse, } | { "type": "request_failed", request_id: number, error: ServerError, } | { "type": "entry", entry: LogEntry, } | { "type": "badges", badges: Badges, } | { "type": "notice", notice: Notice, } | { "type": "window_changed", subscription: SubscriptionId, change: WindowChange<Item>, scope: ListScope, } | { "type": "unseen_changed", subscription: SubscriptionId, change: WindowChange<Unseen>, };
 
 /**
  * A notice of the moment (SPEC §5.5).
@@ -1915,4 +1915,4 @@ export type CalendarChanged = { account: string, };
 export const ROOM_UNREAD_COUNTED = 1000
 
 /** Of these types: what `Hello` says the client speaks. */
-export const PROTOCOL_VERSION = "2dffbf85cd81ff11"
+export const PROTOCOL_VERSION = "db4ac3700a14bf23"

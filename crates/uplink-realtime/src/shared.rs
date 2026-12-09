@@ -16,7 +16,7 @@ use tokio::{
     time::{interval_at, Instant, MissedTickBehavior},
 };
 use uplink_protocol::{
-    matrix::RoomId, Changed, Item, Of, ServerError, TxLogId, UnknownNames, Unseen,
+    matrix::RoomId, Changed, Item, Notice, Of, ServerError, TxLogId, UnknownNames, Unseen,
 };
 
 /// Time alone changes what queries match, into `due:today` or out of
@@ -46,6 +46,8 @@ pub enum State<T: Listable> {
 pub struct Snapshot<T: Listable> {
     pub limit: u32,
     pub as_of: TxLogId,
+    /// Which of Home's configurations the backend listed this under.
+    pub home: u64,
     /// The first of what the query matches, in their order.
     pub listed: Vec<T>,
     /// The first it matches after those, if it matches more.
@@ -327,6 +329,7 @@ impl Shared {
                 let snapshot = Snapshot {
                     limit: job.limit,
                     as_of: listing.as_of,
+                    home: listing.home,
                     listed: listing.listed,
                     next: listing.next,
                     scope: listing.scope,
@@ -337,6 +340,7 @@ impl Shared {
                     let same = match state {
                         State::Listed(was) => {
                             was.limit == snapshot.limit
+                                && was.home == snapshot.home
                                 && was.listed == snapshot.listed
                                 && was.next == snapshot.next
                                 && was.scope == snapshot.scope
@@ -422,10 +426,11 @@ impl<T: Listable> Drop for Subscription<T> {
 /// those that changed, one at a time, each due once however many entries
 /// came (SPEC §5.7): after entries, what they name; each minute, what
 /// time moves; as what is attended changes, the unseen whole; after
-/// entries missed, everything.
+/// entries missed or Home configured anew, everything.
 pub async fn keep(hub: Arc<Hub>, backend: impl Backend) {
     let shared = hub.windows().clone();
     let mut entries = hub.subscribe();
+    let mut notices = hub.notices();
     let mut attended = hub.attended();
     let mut minute = interval_at(Instant::now() + EVERY, EVERY);
     minute.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -435,6 +440,18 @@ pub async fn keep(hub: Arc<Hub>, backend: impl Backend) {
         loop {
             match entries.try_recv() {
                 Ok(entry) => changed.came(&entry),
+                Err(TryRecvError::Lagged(_)) => changed.merge(Changed::everything()),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Closed) => unreachable!("the hub outlives its keeper"),
+            }
+        }
+        // Notice handling cannot wait for the queue of due listings to empty.
+        loop {
+            match notices.try_recv() {
+                Ok(notice) if *notice == Notice::HomeChanged => {
+                    changed.merge(Changed::everything())
+                }
+                Ok(_) => {}
                 Err(TryRecvError::Lagged(_)) => changed.merge(Changed::everything()),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Closed) => unreachable!("the hub outlives its keeper"),
@@ -470,6 +487,12 @@ pub async fn keep(hub: Arc<Hub>, backend: impl Backend) {
                 };
                 shared.lock().came(&changed);
             }
+            notice = notices.recv() => match notice {
+                Ok(notice) if *notice == Notice::HomeChanged => shared.lock().came(&Changed::everything()),
+                Ok(_) => {}
+                Err(RecvError::Lagged(_)) => shared.lock().came(&Changed::everything()),
+                Err(RecvError::Closed) => unreachable!("the hub outlives its keeper"),
+            },
             attention = attended.changed() => {
                 attention.expect("the hub outlives its keeper");
                 attended.borrow_and_update();
@@ -507,6 +530,7 @@ mod tests {
             Snapshot {
                 limit,
                 as_of: TxLogId(0),
+                home: 0,
                 listed: vec![],
                 next: None,
                 scope: ListScope::Except { labels: vec![] },
@@ -599,6 +623,7 @@ mod tests {
             Snapshot {
                 limit: 1,
                 as_of: TxLogId(0),
+                home: 0,
                 listed: vec![],
                 next: None,
                 scope: (),

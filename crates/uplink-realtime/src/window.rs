@@ -19,6 +19,8 @@ use uplink_protocol::{
 /// What a query lists, as of a log position.
 pub struct Listing<T: Listable> {
     pub as_of: TxLogId,
+    /// Which of Home's configurations the backend listed this under.
+    pub home: u64,
     /// The first of what the query matches, in their order.
     pub listed: Vec<T>,
     /// The first it matches after those, if it matches more.
@@ -31,6 +33,8 @@ pub struct Listing<T: Listable> {
 /// What a listing of items held when last listed: to be listed again
 /// from, checking again only what changed.
 pub struct Held {
+    /// Which of Home's configurations these items were listed under.
+    pub home: u64,
     /// The most recently active first.
     pub items: Vec<Item>,
     /// The first its query matched after those, if any.
@@ -73,7 +77,11 @@ pub trait Listable: Clone + PartialEq + Send + Sync + Sized + 'static {
     fn response(as_of: TxLogId, change: WindowChange<Self>, scope: Self::Scope) -> ServerResponse;
 
     /// What changed of the window, as it changes.
-    fn changed(subscription: SubscriptionId, change: WindowChange<Self>) -> WsServerMsg;
+    fn changed(
+        subscription: SubscriptionId,
+        change: WindowChange<Self>,
+        scope: Self::Scope,
+    ) -> WsServerMsg;
 }
 
 impl Listable for Item {
@@ -110,18 +118,12 @@ impl Listable for Item {
         held: Option<&Snapshot<Self>>,
         changed: Changed,
     ) -> impl Future<Output = Result<Listing<Self>, ServerError>> + Send {
-        let held = match held {
-            Some(held) => Held {
-                items: held.listed.clone(),
-                next: held.next.clone(),
-                partial_rooms: held.partial_rooms.clone(),
-            },
-            None => Held {
-                items: vec![],
-                next: None,
-                partial_rooms: vec![],
-            },
-        };
+        let held = held.map(|held| Held {
+            home: held.home,
+            items: held.listed.clone(),
+            next: held.next.clone(),
+            partial_rooms: held.partial_rooms.clone(),
+        });
         backend.window(query.to_owned(), unknown, limit, held, changed)
     }
 
@@ -133,10 +135,15 @@ impl Listable for Item {
         }
     }
 
-    fn changed(subscription: SubscriptionId, change: WindowChange<Self>) -> WsServerMsg {
+    fn changed(
+        subscription: SubscriptionId,
+        change: WindowChange<Self>,
+        scope: ListScope,
+    ) -> WsServerMsg {
         WsServerMsg::WindowChanged {
             subscription,
             change,
+            scope,
         }
     }
 }
@@ -181,7 +188,7 @@ impl Listable for Unseen {
         ServerResponse::UnseenWindow { as_of, change }
     }
 
-    fn changed(subscription: SubscriptionId, change: WindowChange<Self>) -> WsServerMsg {
+    fn changed(subscription: SubscriptionId, change: WindowChange<Self>, (): ()) -> WsServerMsg {
         WsServerMsg::UnseenChanged {
             subscription,
             change,
@@ -256,6 +263,7 @@ impl Windows {
 pub struct Window<T: Listable> {
     pub subscription: Subscription<T>,
     listed: HashMap<ItemKey, T>,
+    scope: Option<T::Scope>,
     more: bool,
     partial_rooms: Vec<RoomId>,
 }
@@ -266,6 +274,7 @@ impl<T: Listable> Window<T> {
         Self {
             subscription,
             listed: HashMap::new(),
+            scope: None,
             more: false,
             partial_rooms: vec![],
         }
@@ -275,6 +284,7 @@ impl<T: Listable> Window<T> {
     /// client.
     pub fn update(&mut self, snapshot: &Snapshot<T>) -> WindowChange<T> {
         let (listed, more) = snapshot.first(self.subscription.limit());
+        self.scope = Some(snapshot.scope.clone());
         self.difference(listed, more, &snapshot.partial_rooms).1
     }
 
@@ -283,7 +293,12 @@ impl<T: Listable> Window<T> {
         let (listed, more) = snapshot.first(self.subscription.limit());
         let (more_was, partial_was) = (self.more, self.partial_rooms.clone());
         let (same, change) = self.difference(listed, more, &snapshot.partial_rooms);
-        (!(same && self.more == more_was && self.partial_rooms == partial_was)).then_some(change)
+        let scope_was = self.scope.replace(snapshot.scope.clone());
+        (!(same
+            && self.more == more_was
+            && self.partial_rooms == partial_was
+            && scope_was.as_ref() == Some(&snapshot.scope)))
+        .then_some(change)
     }
 
     /// Takes what it lists now: whether no item was upserted or
@@ -365,6 +380,7 @@ mod tests {
         Snapshot {
             limit,
             as_of: TxLogId(0),
+            home: 0,
             listed,
             next,
             scope: ListScope::Except { labels: vec![] },

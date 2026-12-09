@@ -142,6 +142,7 @@ interface FakeWindow {
   items: Map<string, Listed<Item>>
   more: boolean
   partialRooms: RoomId[]
+  scope: ListScope | null
 }
 
 /** A window of the unseen, as the fake keeps it. */
@@ -1020,7 +1021,7 @@ export class FakeServer implements Requester, Subscriber, Blobs {
   subscribe(query: string, unknown: UnknownNames, limit: number, listener: WindowListener): Subscription {
     const id = this.nextSubscription++
     this.requests.push({ type: 'subscribe', subscription: id, query, unknown, limit, of: 'items' })
-    const window: FakeWindow = { query, unknown, limit, listener, items: new Map(), more: false, partialRooms: [] }
+    const window: FakeWindow = { query, unknown, limit, listener, items: new Map(), more: false, partialRooms: [], scope: null }
     let closed = false
     this.inTurn(() => {
       const first = this.windowChange(window)
@@ -1035,8 +1036,8 @@ export class FakeServer implements Requester, Subscriber, Blobs {
         this.requests.push({ type: 'extend', subscription: id, limit: more })
         void this.inTurn(() => {
           window.limit += more
-          return this.windowChange(window).change
-        }).then((change) => this.windows.has(id) && listener.change(change))
+          return this.windowChange(window)
+        }).then(({ change, scope }) => this.windows.has(id) && listener.change(change, scope))
       },
       close: () => {
         closed = true
@@ -1057,21 +1058,23 @@ export class FakeServer implements Requester, Subscriber, Blobs {
     window.items = new Map(listed.map((l) => [l.key, l]))
     window.more = change.more
     window.partialRooms = change.partial_rooms
+    window.scope = response.scope
     return { change, scope: response.scope }
   }
 
   /** Tells each window what changed of it, after the entries before. */
   private changeWindows() {
     for (const [id, window] of this.windows) {
-      const { more, partialRooms } = window
-      const { change } = this.windowChange(window)
+      const { more, partialRooms, scope: previousScope } = window
+      const { change, scope } = this.windowChange(window)
       if (
         change.upserted.length > 0 ||
         change.removed.length > 0 ||
         change.more !== more ||
-        JSON.stringify(change.partial_rooms) !== JSON.stringify(partialRooms)
+        JSON.stringify(change.partial_rooms) !== JSON.stringify(partialRooms) ||
+        JSON.stringify(scope) !== JSON.stringify(previousScope)
       ) {
-        this.tell(() => this.windows.has(id) && window.listener.change(change))
+        this.tell(() => this.windows.has(id) && window.listener.change(change, scope))
       }
     }
   }

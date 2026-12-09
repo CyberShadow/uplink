@@ -1,6 +1,7 @@
 import { Server, type Client } from 'mock-socket'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BACKOFF_MS, Connection, ConnectionLost, HEARTBEAT_MS } from './connection'
+import { LiveWindow } from './stores/window'
 import {
   PROTOCOL_VERSION,
   type Item,
@@ -301,8 +302,8 @@ describe('Connection', () => {
     await vi.waitFor(() => expect(listener.reset).toHaveBeenCalledWith(change([todo(1)], true), scope))
 
     // What changes of it, and its widening, it is told of.
-    first.peer.send({ type: 'window_changed', subscription: 1, change: change([todo(2)], true) })
-    await vi.waitFor(() => expect(listener.change).toHaveBeenCalledWith(change([todo(2)], true)))
+    first.peer.send({ type: 'window_changed', subscription: 1, change: change([todo(2)], true), scope })
+    await vi.waitFor(() => expect(listener.change).toHaveBeenCalledWith(change([todo(2)], true), scope))
     subscription.extend(100)
     const extend = await first.peer.next('request')
     expect(extend.body).toEqual({ type: 'extend', subscription: 1, limit: 100 })
@@ -322,13 +323,42 @@ describe('Connection', () => {
     subscription.close()
     const unsubscribe = await second.peer.next('request')
     expect(unsubscribe.body).toEqual({ type: 'unsubscribe', subscription: 1 })
-    second.peer.send({ type: 'window_changed', subscription: 1, change: change([todo(4)], false) })
+    second.peer.send({ type: 'window_changed', subscription: 1, change: change([todo(4)], false), scope })
     second.peer.send({ type: 'response', request_id: unsubscribe.request_id, body: { type: 'done' } })
     const query = connection.request({ type: 'list_accounts' })
     const request = await second.peer.next('request')
     second.peer.send({ type: 'response', request_id: request.request_id, body: { type: 'accounts', as_of: 3, accounts: [] } })
     await query
     expect(listener.change).toHaveBeenCalledOnce()
+  })
+
+  it('applies bucket scope updates to the live window even without row changes', async () => {
+    const { connection } = connect()
+    const live = new LiveWindow(connection, 'bucket:Review', 'invalid', 100, vi.fn())
+    const { peer } = await accept({ cursor: 1, resumed: false })
+    const subscribe = await peer.next('request')
+    const inbox: ListScope = { type: 'except', labels: [2] }
+    const spam: ListScope = { type: 'within', labels: [2] }
+    peer.send({ type: 'response', request_id: subscribe.request_id, body: window(1, [todo(1)], false, inbox) })
+    await vi.waitFor(() => expect(live.shown?.scope).toEqual(inbox))
+
+    peer.send({
+      type: 'window_changed',
+      subscription: 1,
+      change: { ...change([todo(2)], false), removed: [todo(1).key] },
+      scope: spam,
+    })
+    await vi.waitFor(() => {
+      expect(live.shown?.scope).toEqual(spam)
+      expect(live.listed()).toEqual([todo(2)])
+    })
+
+    peer.send({ type: 'window_changed', subscription: 1, change: change([], false), scope: inbox })
+    await vi.waitFor(() => {
+      expect(live.shown?.scope).toEqual(inbox)
+      expect(live.listed()).toEqual([todo(2)])
+    })
+    live.close()
   })
 
   it('keeps windows of the unseen, and what is attended, across connections', async () => {

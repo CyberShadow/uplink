@@ -79,7 +79,7 @@ export interface WindowListener {
    * as what it had is void then. */
   reset(change: WindowChange<Item>, scope: ListScope): void
   /** What changed of it since. */
-  change(change: WindowChange<Item>): void
+  change(change: WindowChange<Item>, scope: ListScope): void
   /** The server refused it: it is told of nothing more. */
   failed(error: Error): void
 }
@@ -330,7 +330,7 @@ export class Connection implements Requester, Subscriber {
       case 'items':
         if (response.type !== 'window') throw new Error(`expected window in response to ${request}, got ${response.type}`)
         if (reset) window.listener.reset(response.change, response.scope)
-        else window.listener.change(response.change)
+        else window.listener.change(response.change, response.scope)
         return
       case 'unseen':
         if (response.type !== 'unseen_window')
@@ -403,7 +403,7 @@ export class Connection implements Requester, Subscriber {
         const window = this.windows.get(msg.subscription)
         if (window === undefined) break
         if (window.of !== 'items') throw new Error(`window_changed of unseen subscription ${msg.subscription}`)
-        window.listener.change(msg.change)
+        window.listener.change(msg.change, msg.scope)
         break
       }
       case 'unseen_changed': {

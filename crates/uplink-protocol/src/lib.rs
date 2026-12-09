@@ -98,6 +98,7 @@ pub enum WsServerMsg {
     WindowChanged {
         subscription: SubscriptionId,
         change: WindowChange<Item>,
+        scope: mail::ListScope,
     },
     /// As `WindowChanged`, of a window of the unseen (`Of::Unseen`).
     UnseenChanged {

@@ -43,7 +43,7 @@ impl Backend for Slow {
         _query: String,
         _unknown: UnknownNames,
         _limit: u32,
-        _held: Held,
+        _held: Option<Held>,
         _changed: Changed,
     ) -> Result<Listing<Item>, ServerError> {
         unreachable!("nothing is subscribed to")

@@ -1440,7 +1440,7 @@ impl Backend for Services {
         query: String,
         unknown: UnknownNames,
         limit: u32,
-        held: Held,
+        held: Option<Held>,
         changed: Changed,
     ) -> Result<Listing<Item>, ServerError> {
         self.items

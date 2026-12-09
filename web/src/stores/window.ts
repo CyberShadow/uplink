@@ -46,7 +46,7 @@ export class LiveWindow {
         this.asked = page
         this.take(new Map(), change, scope)
       },
-      change: (change) => this.take(this.shown!.items, change, this.shown!.scope),
+      change: (change, scope) => this.take(this.shown!.items, change, scope),
       failed,
     })
   }

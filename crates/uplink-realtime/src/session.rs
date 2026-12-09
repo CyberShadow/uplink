@@ -53,13 +53,13 @@ pub trait Backend: Send + Sync {
 
     /// What a subscription's window lists (SPEC §5.7): the first `limit`
     /// items of what `query` matches, however many. What it `held` when
-    /// last listed is kept but for what `changed` since.
+    /// last listed, if it was, is kept but for what `changed` since.
     fn window(
         &self,
         query: String,
         unknown: UnknownNames,
         limit: u32,
-        held: Held,
+        held: Option<Held>,
         changed: Changed,
     ) -> impl Future<Output = Result<Listing<Item>, ServerError>> + Send;
 
@@ -409,7 +409,11 @@ async fn publish<T: Listable>(
         State::Listed(snapshot) if snapshot.limit >= window.subscription.limit() => {
             catch_up(socket, live, cursor, snapshot.as_of).await?;
             if let Some(change) = window.changed(&snapshot) {
-                send(socket, &T::changed(subscription, change)).await?;
+                send(
+                    socket,
+                    &T::changed(subscription, change, snapshot.scope.clone()),
+                )
+                .await?;
             }
             Ok(())
         }
