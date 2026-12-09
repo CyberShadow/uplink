@@ -5469,6 +5469,38 @@ describe('home', () => {
   const bucketRows = (name: string) =>
     within(screen.getByRole('group', { name })).queryAllByRole('option').map((row) => row.querySelector('[class*=title]')!.textContent)
 
+  it('marks a preview from a followed thread', async () => {
+    server.addMatrixAccount()
+    const threaded = server.addRoom('Lunch')
+    const root = server.receive(threaded.id, { body: 'Lunch plans?', followed: true })
+    server.receiveInThread(threaded.id, root, { body: 'Saturday at noon' })
+    const plain = server.addRoom('Lobby')
+    server.receive(plain.id, { body: 'Hello there' })
+
+    await start('/')
+    const home = within(await screen.findByRole('region', { name: 'Home' }))
+    const lunch = await home.findByRole('option', { name: /Lunch/ })
+    expect(lunch.querySelector('[class*=text]')!.textContent).toBe('Bob: Saturday at noon')
+    expect(within(lunch).getByRole('img', { name: 'In a thread' })).toBeTruthy()
+
+    const lobby = await home.findByRole('option', { name: /Lobby/ })
+    expect(lobby.querySelector('[class*=text]')!.textContent).toBe('Bob: Hello there')
+    expect(within(lobby).queryByRole('img', { name: 'In a thread' })).toBeNull()
+  })
+
+  it('previews the main message ahead of a quiet reply in an unfollowed thread', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lunch')
+    const root = server.receive(room.id, { body: 'Lunch plans?' })
+    server.receiveInThread(room.id, root, { body: 'Saturday at noon' })
+
+    await start('/')
+    const home = within(await screen.findByRole('region', { name: 'Home' }))
+    const row = await home.findByRole('option', { name: /Lunch/ })
+    expect(row.querySelector('[class*=text]')!.textContent).toBe('Bob: Lunch plans?')
+    expect(within(row).queryByRole('img', { name: 'In a thread' })).toBeNull()
+  })
+
   it('lists the buckets, and e is done with any row, s stars it', async () => {
     server.addMatrixAccount()
     const lobby = server.addRoom('Lobby')

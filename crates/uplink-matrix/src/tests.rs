@@ -3415,8 +3415,8 @@ mod query {
         );
         assert_eq!(groups("-has:(deploy) -has:(ship)").len(), 0);
 
-        // Each room's preview is its latest message, as last edited (the
-        // edit is not one of its own); a room with none has none.
+        // A mention since the fully-read marker takes preview priority.
+        // Other rooms show their latest message, if they have one.
         let mut conn = uplink_storage::open_reader(db._dir.path()).unwrap();
         let tx = conn.transaction().unwrap();
         let rooms = crate::rooms::rooms(&tx, &account(), None).unwrap();
@@ -3431,7 +3431,11 @@ mod query {
         };
         assert_eq!(
             preview("Team chat"),
-            Some(("@carol:x".into(), Some("Deploy at noon?".into())))
+            Some(("@bob:x".into(), Some("Ping @me about the deploy".into())))
+        );
+        assert_eq!(
+            preview("Ops"),
+            Some(("@dave:x".into(), Some("Ship now, @me".into())))
         );
         assert_eq!(
             preview("Bob"),
@@ -3768,11 +3772,10 @@ async fn listing_rooms_costs_no_more_with_redacted_messages_after_the_preview() 
     );
 }
 
-/// A room's preview is its latest message, as last edited, not redacted,
-/// and in the main timeline: where a thread's message is while its root
-/// is not stored.
+/// The preview falls back to the latest eligible message, as last edited.
+/// A reply whose root is missing is still in the main timeline.
 #[tokio::test]
-async fn a_rooms_preview_is_its_latest_message_of_the_main_timeline() {
+async fn a_rooms_preview_falls_back_to_its_latest_message() {
     let db = Db::new();
     let sent = |id: &str, content: serde_json::Value| {
         json!({ "type": "m.room.message", "event_id": id, "sender": "@bob:x",
@@ -3781,7 +3784,7 @@ async fn a_rooms_preview_is_its_latest_message_of_the_main_timeline() {
     let text = |id: &str, body: &str| sent(id, json!({ "msgtype": "m.text", "body": body }));
     let preview = || async {
         let preview = db.room().await.preview.unwrap();
-        (preview.event, preview.body.unwrap())
+        (preview.event, preview.body.unwrap(), preview.thread_root)
     };
     db.sync_json(&[
         text("$main", "main"),
@@ -3792,7 +3795,10 @@ async fn a_rooms_preview_is_its_latest_message_of_the_main_timeline() {
         ),
     ])
     .await;
-    assert_eq!(preview().await.1, "in a thread");
+    assert_eq!(
+        preview().await,
+        (db.event("$reply").await, "in a thread".into(), None)
+    );
     // Its root arrives, redacted since: the thread lists the reply, and
     // neither it nor the root previews the room.
     let mut root = text("$root", "root");
@@ -3801,7 +3807,7 @@ async fn a_rooms_preview_is_its_latest_message_of_the_main_timeline() {
         "event_id": "$gone", "sender": "@bob:x", "content": {} } });
     db.sync_json(&[root]).await;
     let main = db.event("$main").await;
-    assert_eq!(preview().await, (main, "main".into()));
+    assert_eq!(preview().await, (main, "main".into(), None));
     // Edited, the message previews as edited, the edit not on its own.
     db.sync_json(&[sent(
         "$edit",
@@ -3810,7 +3816,7 @@ async fn a_rooms_preview_is_its_latest_message_of_the_main_timeline() {
                 "m.relates_to": { "rel_type": "m.replace", "event_id": "$main" } }),
     )])
     .await;
-    assert_eq!(preview().await, (main, "edited".into()));
+    assert_eq!(preview().await, (main, "edited".into(), None));
 }
 
 /// Searching rooms' messages by their sender works through the senders

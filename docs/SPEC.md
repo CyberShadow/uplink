@@ -713,8 +713,8 @@ CREATE TABLE matrix_event (
   pos          INTEGER NOT NULL,     -- where it is in the timeline (V0028, §9.2)
   UNIQUE (room, event_id)
 );
--- A room's messages not redacted (V0088): by which its preview, the
--- latest of them in the main timeline (§9.5), is found without walking
+-- A room's messages not redacted (V0088): by which its preview's fallback,
+-- the latest of them of the main timeline or a followed thread (§12.13), is found without walking
 -- the redactions and redacted messages after it. The preview alone says
 -- `redacted = 0`, which implies it: other queries (`NOT redacted`) keep
 -- the sparser indexes, or the times', they find their messages by.
@@ -4870,8 +4870,14 @@ error, since the default buckets name Gmail's labels and Element's tags,
 which some accounts lack. A bucket's
 rows are its items as a search lists them, the most recently active
 first (a room's row says, as mail's its subject and snippet, what is
-new — `3 new`, `2 mentioning you` — and its latest message, `Bob:
-Lunch?`, as last edited: `Room.preview`; found by its messages, how
+new — `3 new`, `2 mentioning you` — and what calls for the user,
+`Bob: Lunch?`, as last edited (`Room.preview`). It shows the newer of
+its newest unread notifying message and newest new mention, as
+`notifying` and `mentions` count them, so the preview can say why the
+room is in Urgent or Important. Otherwise it shows the latest message
+of the main timeline or a followed thread, as the unread count does.
+A message from a thread has the thread icon (`RoomPreview.thread_root`);
+found by its messages, how
 many, and the latest of them, as a search of particular messages has them); it shows 20 at most (the
 `limit`), its count saying `20+` when there are more, with a link "Show all"
 to the bucket's query as a search; its heading links there too, however
@@ -4970,7 +4976,7 @@ count after its senders, as Gmail's, and how many are unread at the end
 of its subject and snippet, apart (as Thunderbird's Total and Unread
 columns, and Telegram's chats' pills at their right): unless it is of
 one message, whose being unread its bold says. A room's row has, at the
-end of its latest message, its mentions not yet caught up on (`@2`,
+end of its preview, its mentions not yet caught up on (`@2`,
 red, `Room.mentions`: as Urgent has them), then how many are unread.
 
 The server derives and pushes them (`Badges`, §5.5), as home lists the

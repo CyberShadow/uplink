@@ -102,7 +102,9 @@ pub struct Room {
     /// Messages from others after it that mention the account: they are
     /// unread however the read marker moved (`is:mention is:new`).
     pub mentions: u32,
-    /// Its latest message, as lists of rooms show it (SPEC §12.13).
+    /// What calls for the user (its newest unread notifying message or new
+    /// mention), else its latest message of the main timeline or of a
+    /// followed thread, as lists of rooms show it (SPEC §12.13).
     pub preview: Option<RoomPreview>,
     /// A change the user asked for that has yet to take effect.
     pub pending: Option<MembershipChange>,
@@ -178,12 +180,14 @@ pub struct Bridge {
     pub icon: String,
 }
 
-/// A room's latest message in its main timeline, as last edited: of
-/// anyone, the account's own too.
+/// The message a room's row shows, as last edited, including the account's own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct RoomPreview {
     pub event: RoomEventId,
+    /// The stored thread root, as in RoomEvent.thread_root. When present,
+    /// the message appears in that thread.
+    pub thread_root: Option<RoomEventId>,
     pub sender: String,
     pub sender_name: Option<String>,
     /// `m.room.message`, or `m.room.encrypted` if undecryptable.

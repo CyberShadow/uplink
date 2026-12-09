@@ -4,7 +4,7 @@
 // a grid of those, or a mail list's own) and what it does.
 
 import type { ComponentChildren } from 'preact'
-import type { CalendarEvent, Conversation, Identity, Room, RoomEvent, RoomHits, Sender, Todo } from '../generated/protocol'
+import type { CalendarEvent, Conversation, Identity, Room, RoomEvent, RoomHits, RoomPreview, Sender, Todo } from '../generated/protocol'
 import { ROOM_UNREAD_COUNTED } from '../generated/protocol'
 import { useServices } from '../context'
 import { brief, date } from '../format'
@@ -111,9 +111,9 @@ function eventParts(event: CalendarEvent): Parts {
   return { icon: <KindIcon name="calendar" />, title: event.subject, detail: event.location, when: brief(event.start) }
 }
 
-/** Its name, what its latest message says (as mail's snippet), and at
- * the end its mentions, then how many are unread (SPEC §12.14); found by
- * its messages, how many, and what the latest says. */
+/** Its name, what calls for the user or what its latest message says,
+ * then its mentions and unread count (SPEC §12.14). Found by its
+ * messages, it shows how many matched and what the latest says. */
 function roomParts(room: Room, hits: RoomHits | null, me: string): Parts {
   const at = hits ? hits.latest.ts : room.last_event_ts
   return {
@@ -130,7 +130,7 @@ function roomParts(room: Room, hits: RoomHits | null, me: string): Parts {
     ) : room.membership === 'invited' ? (
       <span class={styles.subject}>Invited</span>
     ) : (
-      room.preview && gist(room.preview, me)
+      room.preview && <Preview preview={room.preview} me={me} />
     ),
     counts: (
       <>
@@ -142,10 +142,26 @@ function roomParts(room: Room, hits: RoomHits | null, me: string): Parts {
   }
 }
 
-/** What a message says, as a room's latest does. */
+function Preview({ preview, me }: { preview: RoomPreview; me: string }) {
+  return (
+    <>
+      {preview.thread_root !== null && (
+        <span role="img" aria-label="In a thread" title="In a thread">
+          <Icon name="messages-square" class={styles.thread} />
+        </span>
+      )}
+      {gist(preview, me)}
+    </>
+  )
+}
+
+/** What a matched message says. */
 function said(event: RoomEvent, me: string): string {
   const { msgtype, body } = shown(event)
-  return gist({ event: event.id, sender: event.sender, sender_name: event.sender_name, kind: event.kind, msgtype, body }, me)
+  return gist(
+    { event: event.id, thread_root: event.thread_root, sender: event.sender, sender_name: event.sender_name, kind: event.kind, msgtype, body },
+    me,
+  )
 }
 
 /** Its senders and how many messages it has, its latest's subject and

@@ -118,12 +118,13 @@ interface Undoable {
 
 const NO_POWERS: RoomPowers = { invite: false, name: false, topic: false }
 
-/** A room's latest message as the server previews it, as last edited. */
+/** A room's preview message, as last edited. */
 function preview(event: RoomEvent | undefined): RoomPreview | null {
   if (!event) return null
   const edited = event.edit && (JSON.parse(event.edit.content) as { msgtype?: string; body?: string })
   return {
     event: event.id,
+    thread_root: event.thread_root,
     sender: event.sender,
     sender_name: event.sender_name,
     kind: event.kind,
@@ -856,20 +857,31 @@ export class FakeServer implements Requester, Subscriber, Blobs {
       const unread = events.filter(
         (e) => e.pos > (room.read_up_to?.pos ?? -Infinity) && e.kind === 'm.room.message' && e.sender !== ME,
       )
-      // As push rules would have them: messages that name the account
-      // highlight; in quiet rooms, only those notify.
-      const highlighted = unread.filter((e) => e.highlight).length
+      const followedRoots = new Set(events.filter((e) => e.followed).map((e) => e.id))
+      const quiet = this.quiet.has(room.id)
+      // Only highlights notify in quiet rooms or in unfollowed threads.
+      const notifying = unread.filter(
+        (e) => e.highlight || (!quiet && (e.thread_root === null || followedRoots.has(e.thread_root))),
+      )
       const mentions = events.filter(
         (e) => e.pos > (room.fully_read?.pos ?? -Infinity) && e.kind === 'm.room.message' && e.sender !== ME && e.highlight,
-      ).length
+      )
+      const notification = notifying.findLast((e) => !e.redacted)
+      const mention = mentions.findLast((e) => !e.redacted)
+      const attention = mention && mention.pos > (notification?.pos ?? -Infinity) ? mention : notification
       return {
         ...room,
-        mentions,
+        mentions: mentions.length,
         unread: unread.filter((e) => e.thread_root === null).length,
-        notifying: this.quiet.has(room.id) ? highlighted : unread.length,
+        notifying: notifying.length,
         last_event_ts: events.at(-1)?.ts ?? null,
         latest: events.filter((e) => e.thread_root === null).at(-1)?.id ?? null,
-        preview: preview(events.findLast((e) => e.thread_root === null && e.kind === 'm.room.message' && !e.redacted)),
+        preview: preview(
+          attention ?? events.findLast((e) =>
+            e.kind === 'm.room.message' && !e.redacted &&
+            (e.thread_root === null || followedRoots.has(e.thread_root)),
+          ),
+        ),
       }
     })
   }

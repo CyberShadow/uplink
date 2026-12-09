@@ -185,10 +185,14 @@ current: boolean, };
 export type ReadMarker = { event: RoomEventId, pos: number, };
 
 /**
- * A room's latest message in its main timeline, as last edited: of
- * anyone, the account's own too.
+ * The message a room's row shows, as last edited, including the account's own.
  */
-export type RoomPreview = { event: RoomEventId, sender: string, sender_name: string | null, 
+export type RoomPreview = { event: RoomEventId, 
+/**
+ * The stored thread root, as in RoomEvent.thread_root. When present,
+ * the message appears in that thread.
+ */
+thread_root: RoomEventId | null, sender: string, sender_name: string | null, 
 /**
  * `m.room.message`, or `m.room.encrypted` if undecryptable.
  */
@@ -1161,7 +1165,9 @@ fully_read: ReadMarker | null,
  */
 mentions: number, 
 /**
- * Its latest message, as lists of rooms show it (SPEC §12.13).
+ * What calls for the user (its newest unread notifying message or new
+ * mention), else its latest message of the main timeline or of a
+ * followed thread, as lists of rooms show it (SPEC §12.13).
  */
 preview: RoomPreview | null, 
 /**
@@ -1909,4 +1915,4 @@ export type CalendarChanged = { account: string, };
 export const ROOM_UNREAD_COUNTED = 1000
 
 /** Of these types: what `Hello` says the client speaks. */
-export const PROTOCOL_VERSION = "ff9c44c470413e0d"
+export const PROTOCOL_VERSION = "2dffbf85cd81ff11"

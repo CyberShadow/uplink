@@ -1583,16 +1583,28 @@ pub fn rooms(
                     p.id, p.sender, p.sender_name, p.type,
                     coalesce(json_extract(pe.raw_json, '$.content.\"m.new_content\".msgtype'), p.msgtype),
                     coalesce(json_extract(pe.raw_json, '$.content.\"m.new_content\".body'), p.body),
-                    {HISTORY_SINCE}, {fetched}, r.created, r.bridge_name, r.bridge_icon, r.sound
+                    {HISTORY_SINCE}, {fetched}, r.created, r.bridge_name, r.bridge_icon, r.sound,
+                    (SELECT t.id FROM matrix_event t
+                     WHERE p.rel_type = 'm.thread' AND t.room = p.room AND t.event_id = p.relates_to)
              FROM {rooms} r
-             -- Its preview: its latest message, and that's latest edit.
-             -- By the index of messages not redacted, which says
-             -- `redacted = 0` for this alone (V0088).
-             LEFT JOIN matrix_event p ON p.id = (
-               SELECT e.id FROM matrix_event e INDEXED BY matrix_event_previews
-               WHERE e.room = r.id AND e.type IN ('m.room.message', 'm.room.encrypted')
-                 AND e.redacted = 0 AND {LISTED} AND {MAIN}
-               ORDER BY e.pos DESC LIMIT 1)
+             -- Its preview: the newer of its newest unread notifying
+             -- message (of notifying) and its newest new mention (of
+             -- mentions), each sought after its own marker. Else its
+             -- latest message of the main timeline or a followed thread,
+             -- by the index of messages not redacted (V0088).
+             LEFT JOIN matrix_event p ON p.id = coalesce(
+               (SELECT c.id FROM matrix_event c WHERE c.id IN (
+                  (SELECT e.id FROM matrix_event e INDEXED BY matrix_event_notifying
+                   WHERE e.notify AND {unread}
+                   ORDER BY e.pos DESC LIMIT 1),
+                  (SELECT e.id FROM matrix_event e INDEXED BY matrix_event_highlights
+                   WHERE e.highlight AND {after_fully}
+                   ORDER BY e.pos DESC LIMIT 1))
+                ORDER BY c.pos DESC LIMIT 1),
+               (SELECT e.id FROM matrix_event e INDEXED BY matrix_event_previews
+                WHERE e.room = r.id AND e.type IN ('m.room.message', 'm.room.encrypted')
+                  AND e.redacted = 0 AND {LISTED} AND ({MAIN} OR {followed})
+                ORDER BY e.pos DESC LIMIT 1))
              LEFT JOIN matrix_event pe ON pe.id = (
                SELECT e.id FROM matrix_event t
                JOIN matrix_event e ON e.room = t.room AND e.relates_to = t.event_id
@@ -1691,6 +1703,7 @@ pub fn rooms(
                             kind: r.get(31)?,
                             msgtype: r.get(32)?,
                             body: r.get(33)?,
+                            thread_root: r.get::<_, Option<i64>>(40)?.map(RoomEventId),
                         }),
                         None => None,
                     },

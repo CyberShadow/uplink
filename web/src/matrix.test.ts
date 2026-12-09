@@ -10,6 +10,7 @@ describe('gist', () => {
     kind: 'm.room.message',
     msgtype: 'm.text',
     body: 'Hi',
+    thread_root: null,
     ...fields,
   })
   it('says who said what, the account as You, media and emotes in words', () => {

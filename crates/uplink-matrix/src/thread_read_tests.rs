@@ -93,6 +93,18 @@ impl Db {
         )
     }
 
+    async fn assert_preview(&self, event: &str, body: &str, root: Option<&str>) {
+        let preview = self.room().await.preview.unwrap();
+        assert_eq!(
+            (preview.event, preview.body.as_deref(), preview.thread_root),
+            (
+                self.stored_id(event),
+                Some(body),
+                root.map(|id| self.stored_id(id))
+            )
+        );
+    }
+
     /// The threaded receipts to send: of each, its event and thread.
     fn receipts_to_send(&self) -> Vec<(String, Option<String>)> {
         crate::rooms::unsent_receipts(&self.thread_conn(), "mx")
@@ -349,5 +361,225 @@ async fn home_queries_cost_what_is_unread_not_threads_history() {
     assert!(
         (many as f64) < 1.5 * few as f64,
         "of 10 replies read {few} steps, of 400 {many}"
+    );
+}
+
+#[tokio::test]
+async fn a_followed_threads_unread_notification_previews_until_read() {
+    let db = Db::following();
+    let bob = "@bob:x";
+    db.sync_events(vec![message("$root", bob)], &[]).await;
+    db.read_room_to("$root").await;
+    db.followed_thread("$root").await;
+    db.sync_events(
+        vec![reply("$reply", bob, "$root", true), message("$main", bob)],
+        &[],
+    )
+    .await;
+
+    db.assert_preview("$reply", "$reply", Some("$root")).await;
+    let room = db.room().await;
+    assert_eq!(room.notifying, 1);
+
+    let read = db.read_thread("$root", "$reply").await;
+    assert!(db.events_of(read).iter().any(
+        |event| matches!(event, ServerEvent::RoomsChanged(change) if change.rooms.contains(&room.id))
+    ));
+    db.assert_preview("$main", "message $main", None).await;
+}
+
+#[tokio::test]
+async fn the_fallback_includes_quiet_followed_replies() {
+    let db = Db::following();
+    let bob = "@bob:x";
+    db.sync_events(vec![message("$followed", bob), message("$other", bob)], &[])
+        .await;
+    db.followed_thread("$followed").await;
+    db.sync_events(
+        vec![
+            reply("$quiet", bob, "$followed", false),
+            reply("$newer", bob, "$other", false),
+        ],
+        &[],
+    )
+    .await;
+    db.assert_preview("$quiet", "$quiet", Some("$followed"))
+        .await;
+}
+
+#[tokio::test]
+async fn an_unfollowed_threads_mention_previews_until_caught_up() {
+    let db = Db::following();
+    let bob = "@bob:x";
+    db.sync_events(
+        vec![
+            message("$root", bob),
+            message("$main", bob),
+            reply("$quiet", bob, "$root", false),
+        ],
+        &[],
+    )
+    .await;
+    db.assert_preview("$main", "message $main", None).await;
+
+    let mut mention = reply("$mention", bob, "$root", true);
+    mention.push.highlight = true;
+    db.sync_events(vec![mention, reply("$newer", bob, "$root", false)], &[])
+        .await;
+    db.assert_preview("$mention", "$mention", Some("$root"))
+        .await;
+    db.dispatcher
+        .dispatch(MarkRead {
+            room: db.room().await.id,
+            up_to: Some(db.stored_id("$newer")),
+            shown: false,
+            fully_read: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(db.room().await.mentions, 1);
+    db.assert_preview("$mention", "$mention", Some("$root"))
+        .await;
+
+    let read = db.read_thread("$root", "$mention").await;
+    db.assert_preview("$main", "message $main", None).await;
+    db.dispatcher.undo(read).await.unwrap();
+    db.assert_preview("$mention", "$mention", Some("$root"))
+        .await;
+
+    db.read_room_to("$newer").await;
+    db.assert_preview("$main", "message $main", None).await;
+}
+
+#[tokio::test]
+async fn the_newer_of_an_unread_notification_and_a_new_mention_previews() {
+    let db = Db::following();
+    let bob = "@bob:x";
+    let mut mention = message("$mention", bob);
+    mention.push.highlight = true;
+    let mut notifying = message("$notifying", bob);
+    notifying.push.notify = true;
+    db.sync_events(vec![mention, notifying, message("$main", bob)], &[])
+        .await;
+    let room = db.room().await;
+    assert_eq!((room.notifying, room.mentions), (1, 1));
+    db.assert_preview("$notifying", "message $notifying", None)
+        .await;
+
+    let mut mention = message("$later-mention", bob);
+    mention.push.highlight = true;
+    db.sync_events(vec![mention, message("$later-main", bob)], &[])
+        .await;
+    db.assert_preview("$later-mention", "message $later-mention", None)
+        .await;
+}
+
+#[tokio::test]
+async fn a_thread_reply_previews_as_last_edited() {
+    let db = Db::following();
+    let bob = "@bob:x";
+    db.sync_events(vec![message("$root", bob)], &[]).await;
+    db.followed_thread("$root").await;
+    db.sync_events(
+        vec![reply("$reply", bob, "$root", true), message("$main", bob)],
+        &[],
+    )
+    .await;
+    let raw = json!({
+        "type": "m.room.message", "event_id": "$edit", "sender": bob,
+        "origin_server_ts": 1_700_000_000_001_i64,
+        "content": {
+            "msgtype": "m.text", "body": "* corrected",
+            "m.new_content": { "msgtype": "m.text", "body": "corrected" },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": "$reply" }
+        }
+    });
+    let mut edit = ObservedEvent::parse(&raw.to_string(), None, Encryption::None).unwrap();
+    edit.push.notify = true;
+    db.sync_events(vec![edit], &[]).await;
+    db.assert_preview("$reply", "corrected", Some("$root"))
+        .await;
+}
+
+#[tokio::test]
+async fn a_redacted_notification_stops_previewing() {
+    let db = Db::following();
+    let bob = "@bob:x";
+    db.sync_events(vec![message("$root", bob)], &[]).await;
+    db.followed_thread("$root").await;
+    db.sync_events(
+        vec![reply("$reply", bob, "$root", true), message("$main", bob)],
+        &[],
+    )
+    .await;
+    db.assert_preview("$reply", "$reply", Some("$root")).await;
+    db.sync_json(&[json!({
+        "type": "m.room.redaction", "event_id": "$redaction", "sender": bob,
+        "content": { "redacts": "$reply" }
+    })])
+    .await;
+    db.assert_preview("$main", "message $main", None).await;
+}
+
+#[tokio::test]
+async fn an_own_reply_does_not_preview_as_an_unread_notification() {
+    let db = Db::following();
+    db.sync_events(vec![message("$root", "@bob:x")], &[]).await;
+    db.read_room_to("$root").await;
+    db.followed_thread("$root").await;
+    db.sync_events(
+        vec![reply("$own", ME, "$root", true), message("$main", "@bob:x")],
+        &[],
+    )
+    .await;
+    let room = db.room().await;
+    assert_eq!((room.unread, room.notifying), (1, 0));
+    db.assert_preview("$main", "message $main", None).await;
+}
+
+#[tokio::test]
+async fn room_previews_cost_no_more_with_read_notifying_history() {
+    use uplink_storage::work::Work;
+
+    async fn steps(history: usize) -> u64 {
+        let db = Db::following();
+        let mut events: Vec<_> = (0..history)
+            .map(|i| {
+                let mut event = message(&format!("$h{i}"), "@bob:x");
+                event.push.notify = true;
+                event
+            })
+            .collect();
+        events.push(message("$marker", "@bob:x"));
+        db.sync_events(events, &[]).await;
+        let room = db.room().await;
+        assert_eq!(room.notifying as usize, history);
+        db.dispatcher
+            .dispatch(MarkRead {
+                room: room.id,
+                up_to: Some(db.stored_id("$marker")),
+                shown: false,
+                fully_read: None,
+            })
+            .await
+            .unwrap();
+        let room = db.room().await;
+        assert!(room.fully_read.is_none());
+        assert_eq!(room.notifying, 0);
+        db.assert_preview("$marker", "message $marker", None).await;
+
+        let mut conn = db.thread_conn();
+        let work = Work::default();
+        work.count_on(&conn);
+        let tx = conn.transaction().unwrap();
+        work.of(|| crate::rooms::rooms(&tx, &account(), None).unwrap())
+            .0
+    }
+
+    let short = steps(256).await;
+    let long = steps(4096).await;
+    assert!(
+        long < 2 * short,
+        "256 read events: {short} steps, 4096: {long}"
     );
 }

@@ -45,6 +45,14 @@
   text-overflow: ellipsis;
 }
 
+.thread {
+  width: 1em;
+  height: 1em;
+  vertical-align: -0.2em;
+  margin-right: 4px;
+  color: var(--muted);
+}
+
 /* The row's colour (`--row-fg`, a list's that has read rows recede),
    within the muted rest. */
 .subject {
