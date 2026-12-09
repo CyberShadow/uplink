@@ -29,10 +29,21 @@ Preview the release notes with
 When changing something with an unreleased fragment, edit that fragment.
 Omit entries for bugs introduced and fixed before release. Every push to
 `master` on GitHub publishes a release, so a fragment is released once it
-is there.
+reaches `master`. Fragments on `next` are still unreleased and may be edited.
 
 For `breaking` changes, explain what users must do. Breaking changes include
 renamed, removed or newly required `uplink.yaml` keys, changed CLI commands or
 flags, a database that older builds cannot open, a changed provider setup
 (an OAuth scope, a redirect URI, a permission or an API to enable), and a
 newly required runtime tool.
+
+## Branches
+
+- Work lands on `next`. The integrator may rewrite `next` to fix a landed
+  commit that has not reached `master` yet, instead of stacking a fix on top.
+- `master` is the release branch. It is only fast-forwarded to `next` when a
+  release is made, and every push to `master` on GitHub publishes a release.
+- The tips of both branches must pass `nix flake check`.
+- CI builds the release archive on pushes to both branches, through a shared
+  Cachix cache, so the `master` push reuses what was built for `next`. Both
+  branches must keep CI green.
