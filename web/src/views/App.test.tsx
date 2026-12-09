@@ -995,7 +995,7 @@ describe('mail', () => {
       }
       await waitFor(async () => expect(await unread()).toBe(0))
       expect(server.requests.findLast((r) => r.type === 'act_on_conversations')).toMatchObject({
-        conversations: { type: 'matching', query: 'account:"work" label:"INBOX"' },
+        conversations: { type: 'matching', query: 'account:work label:INBOX' },
         action: { type: 'read', read: true },
       })
       // Done, none are selected.
@@ -1170,11 +1170,178 @@ describe('mail', () => {
   it('searches from the box that / focuses', async () => {
     const user = await start('/mail/work/INBOX')
     await user.keyboard('/')
-    expect(document.activeElement).toBe(screen.getByRole('searchbox'))
+    const box = screen.getByRole<HTMLInputElement>('searchbox')
+    const scope = 'is:mail account:work label:INBOX '
+    expect(document.activeElement).toBe(box)
+    expect(box.value).toBe(scope)
+    expect([box.selectionStart, box.selectionEnd]).toEqual([scope.length, scope.length])
+    await user.keyboard('second{Enter}')
+    expect(location.pathname).toBe('/search/' + encodeURIComponent(scope + 'second'))
+    await waitFor(() => expect(subjects()).toEqual(['Second']))
+
+    await user.keyboard('/')
+    screen.getByRole<HTMLInputElement>('searchbox').select()
     await user.keyboard('second{Enter}')
     expect(location.pathname).toBe('/search/second')
-    await screen.findByText('Second')
-    expect(subjects()).toEqual(['Second'])
+    await waitFor(() => expect(subjects()).toEqual(['Second']))
+  })
+
+  it('restores the trailing space when navigation keeps the same scope', async () => {
+    const user = await start('/mail/work/INBOX')
+    const scope = 'is:mail account:work label:INBOX'
+    const box = () => screen.getByRole<HTMLInputElement>('searchbox')
+    await user.keyboard('/{Backspace}{Enter}')
+    expect(location.pathname).toBe('/search/' + encodeURIComponent(scope))
+    expect(box().value).toBe(scope + ' ')
+    await user.keyboard('/{Backspace}')
+    await backInHistory()
+    await waitFor(() => {
+      expect(location.pathname).toBe('/mail/work/INBOX')
+      expect(box().value).toBe(scope + ' ')
+    })
+
+    await user.keyboard('/{Backspace}{Enter}')
+    await user.keyboard('/{Backspace}{Enter}')
+    expect(box().value).toBe(scope + ' ')
+    await user.keyboard('/second{Enter}')
+    expect(location.pathname).toBe('/search/' + encodeURIComponent(scope + ' second'))
+  })
+
+  it.each([
+    ['/search/second', 'second'],
+    ['/search/second%20OR%20third', '(second OR third)'],
+    ['/search//second%20OR%20third', '(second OR third)'],
+    ['/search/bucket:Inbox', 'bucket:Inbox'],
+  ])('restores the prefill on Back without duplicating %s', async (path, prefill) => {
+    history.replaceState(null, '', '/mail/work/INBOX')
+    history.pushState(null, '', path)
+    const user = await start(path)
+    const box = () => screen.getByRole<HTMLInputElement>('searchbox')
+    expect(box().value).toBe(prefill + ' ')
+    const length = history.length
+    await user.keyboard('/{Enter}')
+    expect(history.length).toBe(length)
+    expect(location.pathname).toBe(path)
+
+    await user.keyboard('/stale')
+    expect(box().value).toBe(prefill + ' stale')
+    await backInHistory()
+    await waitFor(() => expect(box().value).toBe('is:mail account:work label:INBOX '))
+    expect(location.pathname).toBe('/mail/work/INBOX')
+  })
+
+  it('searches from the not-found page for an unmatched search URL', async () => {
+    history.replaceState(null, '', '/search/second/a/b')
+    render(<App client={client} status={signal('open')} />)
+    client.reset()
+    await screen.findByText(/Nothing is here/)
+    const user = userEvent.setup()
+    await user.keyboard('/second{Enter}')
+    expect(location.pathname).toBe('/search/second')
+    await waitFor(() => expect(subjects()).toEqual(['Second']))
+  })
+
+  it('discards unsent text when history reaches another entry at the same search URL', async () => {
+    const user = await start('/search/second')
+    const box = () => screen.getByRole<HTMLInputElement>('searchbox')
+    history.pushState(null, '', '/search/second')
+    await user.keyboard('/stale')
+    expect(box().value).toBe('second stale')
+    await backInHistory()
+    await waitFor(() => expect(box().value).toBe('second '))
+    expect(location.pathname).toBe('/search/second')
+
+    await user.keyboard('/draft')
+    await backInHistory(1)
+    await waitFor(() => expect(box().value).toBe('second '))
+    expect(location.pathname).toBe('/search/second')
+  })
+
+  it('keeps an open conversation in its previous scope when a bucket stops listing it', async () => {
+    const spam = server.deliver('work', 'Spam review', ['SPAM'])
+    server.html.set(spam.message, '<p>Review this spam.</p>')
+    const fake = server as unknown as {
+      listItems: typeof server['listItems']
+      changeWindows: typeof server['changeWindows']
+    }
+    const listItems = fake.listItems.bind(fake)
+    let definition = 'label:SPAM'
+    vi.spyOn(fake, 'listItems').mockImplementation((query, after, limit) =>
+      listItems(query === 'bucket:Review' ? definition : query, after, limit),
+    )
+    const user = await start('/search/bucket:Review')
+    await user.click(screen.getByRole('option', { name: /Spam review/ }))
+    await screen.findByTitle('Message body')
+
+    definition = 'label:INBOX'
+    fake.changeWindows()
+    await waitFor(() => expect(client.mail.list.value?.scope?.type).toBe('except'))
+    expect(screen.getByRole('heading', { name: 'Spam review' })).toBeTruthy()
+    expect(screen.getByTitle<HTMLIFrameElement>('Message body').srcdoc).toContain('Review this spam.')
+  })
+
+  it('preserves a trailing U+FEFF in a bucket search', async () => {
+    const name = 'Invisible\uFEFF'
+    const home = server as unknown as { homeBuckets: typeof server['homeBuckets'] }
+    const inbox = home.homeBuckets().find((bucket) => bucket.name === 'Inbox')!
+    vi.spyOn(home, 'homeBuckets').mockReturnValue([{ ...inbox, name }])
+    const query = `bucket:${name}`
+    const path = '/search/' + encodeURIComponent(query)
+    const user = await start('/mail/work/INBOX')
+    await user.keyboard('/')
+    const box = screen.getByRole<HTMLInputElement>('searchbox')
+    await user.clear(box)
+    await user.type(box, query + ' {Enter}')
+    expect(location.pathname).toBe(path)
+  })
+
+  it('narrows every alternative of the current search', async () => {
+    server.deliver('work', 'Alpha alone')
+    server.deliver('work', 'Beta needle')
+    const user = await start('/search/' + encodeURIComponent('alpha OR beta'))
+    await waitFor(() => expect(subjects()).toEqual(expect.arrayContaining(['Alpha alone', 'Beta needle'])))
+    expect(screen.getByRole<HTMLInputElement>('searchbox').value).toBe('(alpha OR beta) ')
+    await user.keyboard('/needle{Enter}')
+    expect(location.pathname).toBe('/search/' + encodeURIComponent('(alpha OR beta) needle'))
+    await waitFor(() => expect(subjects()).toEqual(['Beta needle']))
+  })
+
+  it('searches within Spam when typing after its scope', async () => {
+    server.deliver('work', 'Quixotic spam', ['SPAM'])
+    server.deliver('work', 'Quixotic inbox')
+    const user = await start('/mail/work/SPAM')
+    const scope = 'is:mail account:work label:SPAM '
+    expect(screen.getByRole<HTMLInputElement>('searchbox').value).toBe(scope)
+    await user.keyboard('/quixotic{Enter}')
+    expect(location.pathname).toBe('/search/' + encodeURIComponent(scope + 'quixotic'))
+    await waitFor(() => expect(subjects()).toEqual(['Quixotic spam']))
+  })
+
+  it.each([
+    ['/inbox', 'is:mail in:inbox '],
+    ['/all/work', 'is:mail account:work '],
+  ])('prefills the search box on %s', async (path, scope) => {
+    await start(path)
+    expect(screen.getByRole<HTMLInputElement>('searchbox').value).toBe(scope)
+  })
+
+  it('clears the scope when leaving mail for Home, Drafts and History', async () => {
+    server.addAccount('personal')
+    const user = await start('/inbox')
+    const box = () => screen.getByRole<HTMLInputElement>('searchbox').value
+    for (const [link, path] of [
+      [/^Home/, '/'],
+      [/^Drafts/, '/drafts'],
+      [/^History/, '/history'],
+    ] as const) {
+      expect(box()).toBe('is:mail in:inbox ')
+      await user.click(screen.getByRole('link', { name: link }))
+      expect(location.pathname).toBe(path)
+      await waitFor(() => expect(box()).toBe(''))
+      await user.click(screen.getByRole('link', { name: /^All inboxes/ }))
+      expect(location.pathname).toBe('/inbox')
+      await waitFor(() => expect(box()).toBe('is:mail in:inbox '))
+    }
   })
 
   it('explains search, with examples to try', async () => {
@@ -1183,7 +1350,7 @@ describe('mail', () => {
     expect(location.pathname).toBe('/help/search')
     await user.click(screen.getByRole('link', { name: 'in:inbox' }))
     expect(location.pathname).toBe('/search/in%3Ainbox')
-    expect(screen.getByRole<HTMLInputElement>('searchbox').value).toBe('in:inbox')
+    expect(screen.getByRole<HTMLInputElement>('searchbox').value).toBe('in:inbox ')
   })
 
   it('jumps to labels with g', async () => {
@@ -4001,6 +4168,48 @@ describe('room timeline', () => {
     expect(server.requests.filter((r) => r.type === 'preview_url')).toHaveLength(1)
   })
 
+  function roomBucket() {
+    server.addMatrixAccount()
+    const { id } = server.addRoom('Lounge')
+    const event = server.receive(id, { body: 'Quarterly bills: rent is due today.' })
+    vi.spyOn(server as unknown as { homeBuckets: typeof server['homeBuckets'] }, 'homeBuckets').mockReturnValue([
+      {
+        name: 'Quarterly Bills',
+        query: '(rent)',
+        items: () => server['matrixRooms']().map((room) => ({ kind: 'room', room, hits: { count: 1, latest: event } })),
+      },
+    ])
+    const request = server.request.bind(server)
+    vi.spyOn(server, 'request').mockImplementation((body) => {
+      // The fake room search only matches words. Supply the expansion
+      // here while leaving the app's original request observable.
+      if (body.type === 'search_room') {
+        if (body.query === 'bucket:"Quarterly Bills"') return request({ ...body, query: 'rent' })
+        if (body.query === 'bucket:"quarterly bills" today') return request({ ...body, query: 'rent today' })
+      }
+      return request(body)
+    })
+    return id
+  }
+
+  it('highlights a bucket’s matching words when opening a room hit from Home', async () => {
+    const room = roomBucket()
+    const user = await start('/')
+    const home = within(screen.getByRole('region', { name: 'Home' }))
+    await user.click(await home.findByRole('option', { name: /Lounge/ }))
+    expect(decodeURIComponent(location.pathname)).toBe(`/rooms/${room}/search/bucket:"Quarterly Bills"`)
+    const results = await screen.findByRole('list', { name: 'Results' })
+    await waitFor(() => expect([...results.querySelectorAll('mark')].map((mark) => mark.textContent)).toEqual(['rent']))
+  })
+
+  it('highlights terms from a direct room search and its bucket', async () => {
+    const room = roomBucket()
+    const query = 'bucket:"quarterly bills" today'
+    await start(`/rooms/${room}/search/${encodeURIComponent(query)}`)
+    const results = await screen.findByRole('list', { name: 'Results' })
+    await waitFor(() => expect([...results.querySelectorAll('mark')].map((mark) => mark.textContent)).toEqual(['rent', 'today']))
+  })
+
   it('searches the room, showing what it finds in the timeline or its thread', async () => {
     server.addMatrixAccount()
     const room = server.addRoom('Lounge')
@@ -5548,7 +5757,7 @@ describe('home', () => {
     // A heading opens its bucket as a list.
     const inbox = screen.getByRole('group', { name: 'Inbox' })
     expect(decodeURIComponent(within(inbox).getByRole('link', { name: /^Inbox/ }).getAttribute('href')!)).toBe(
-      '/search/in:inbox',
+      '/search/bucket:Inbox',
     )
     // Opening mail opens it in a list of the bucket's, whose list is home:
     // back (u) is home, where the cursor is where it was.
@@ -5560,8 +5769,9 @@ describe('home', () => {
     await user.keyboard('gh')
     await screen.findByRole('region', { name: 'Home' })
     await user.keyboard('{Enter}')
-    expect(decodeURIComponent(location.pathname)).toMatch(/^\/search\/in:inbox\/\d+$/)
+    expect(decodeURIComponent(location.pathname)).toMatch(/^\/search\/bucket:Inbox\/\d+$/)
     await screen.findByRole('heading', { name: new RegExp(second!) })
+    expect(screen.getByRole<HTMLInputElement>('searchbox').value).toBe('bucket:Inbox ')
     // j and k go through the bucket's mail, still of home.
     await user.keyboard('k')
     await screen.findByRole('heading', { name: new RegExp(first!) })
@@ -5581,6 +5791,16 @@ describe('home', () => {
     await screen.findByRole('region', { name: 'Home' })
     await waitFor(() => expect(bucketRows('Inbox')).toHaveLength(1))
     expect(subject()).toBe(second)
+  })
+
+  it('quotes a bucket name with spaces in its heading link', async () => {
+    vi.spyOn(server as unknown as { homeBuckets: typeof server['homeBuckets'] }, 'homeBuckets').mockReturnValue([
+      { name: 'Very urgent', query: 'is:mention', items: () => [] },
+    ])
+    await start('/')
+    const bucket = within(await screen.findByRole('group', { name: 'Very urgent' }))
+    const heading = bucket.getByRole('link', { name: /^Very urgent/ })
+    expect(decodeURIComponent(heading.getAttribute('href')!)).toBe('/search/bucket:"Very urgent"')
   })
 
   function readRoomWithMention() {
@@ -5648,6 +5868,7 @@ describe('home', () => {
     server.deliver('work', 'Lounge plans', ['INBOX'])
     const user = await start()
     await user.keyboard('/')
+    screen.getByRole<HTMLInputElement>('searchbox').select()
     await user.keyboard('lounge{Enter}')
     await waitFor(() => expect(rows()).toHaveLength(2))
     const toolbar = within(screen.getByRole('toolbar', { name: 'Selection' }))
@@ -5715,6 +5936,7 @@ describe('search', () => {
     const user = await start()
     await client.todos.create('Book lunch')
     await user.keyboard('/')
+    screen.getByRole<HTMLInputElement>('searchbox').select()
     await user.keyboard('lunch{Enter}')
     const titles = () => rows().map((row) => row.querySelector('[class*=from]')!.textContent)
     await waitFor(() => expect(titles()).toHaveLength(5))
@@ -5751,6 +5973,7 @@ describe('search', () => {
 
     // A search that looked through their messages.
     await user.keyboard('/')
+    screen.getByRole<HTMLInputElement>('searchbox').select()
     await user.keyboard('lunch{Enter}')
     const summary = await screen.findByText('Only stored history is searched, and not all of 2 rooms is.')
     await user.click(summary)
@@ -5780,6 +6003,7 @@ describe('search', () => {
     const user = await start()
     await client.todos.create('Book lunch')
     await user.keyboard('/')
+    screen.getByRole<HTMLInputElement>('searchbox').select()
     await user.keyboard('lunch{Enter}')
     await waitFor(() => expect(rows()).toHaveLength(3))
     // Every row has a box.
@@ -5816,6 +6040,7 @@ describe('search', () => {
     const user = await start()
     await client.todos.create('Book lunch')
     await user.keyboard('/')
+    screen.getByRole<HTMLInputElement>('searchbox').select()
     await user.keyboard('lunch{Enter}')
     await waitFor(() => expect(rows()).toHaveLength(4))
     const toolbar = screen.getByRole('toolbar', { name: 'Selection' })
@@ -5850,6 +6075,22 @@ describe('to-dos', () => {
       .getAllByRole('option')
       .map((item) => item.querySelector('[class*=title]')!.textContent)
   const navCount = () => screen.getByRole('link', { name: /^To-dos/ }).textContent
+
+  it('searches done to-dos within the to-do scope', async () => {
+    await server.request({ type: 'create_todo', title: 'Quixotic errands', notes: '', due: null, message: null, room_event: null })
+    await server.request({ type: 'edit_todo', todo: server.todos[0].id, edit: { field: 'done', done: true } })
+    expect(server.todos[0].done_at).not.toBeNull()
+    await server.request({ type: 'create_todo', title: 'Other errands', notes: '', due: null, message: null, room_event: null })
+    server.deliver('work', 'Quixotic mail')
+    const user = await start('/todos')
+    const scope = '(is:todo OR is:done) '
+    expect(screen.getByRole<HTMLInputElement>('searchbox').value).toBe(scope)
+    await user.keyboard('/quixotic{Enter}')
+    expect(location.pathname).toBe('/search/' + encodeURIComponent(scope + 'quixotic'))
+    const hits = within(await screen.findByRole('listbox', { name: 'Messages' }))
+    expect(await hits.findAllByRole('option')).toHaveLength(1)
+    expect(hits.getByRole('option').textContent).toContain('Quixotic errands')
+  })
 
   it('flags a message with Shift+t, which a to-do then follows up', async () => {
     const user = await start('/mail/work/INBOX')

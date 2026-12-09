@@ -6,6 +6,7 @@ import { useLocation } from 'preact-iso'
 import type { Todo } from '../generated/protocol'
 import { useServices } from '../context'
 import { useTitle } from '../title'
+import { useSearchScope } from '../searchScope'
 import { keepFocus, lines, useKeymap } from '../keymap'
 import { rest } from '../rest'
 import { List, rowId } from './List'
@@ -24,8 +25,12 @@ export function flaggedPath(todo: Todo): string | null {
   return null
 }
 
+// Name is:done to include completed to-dos. Keep the OR grouped when users append terms.
+const TODOS_QUERY = '(is:todo OR is:done)'
+
 export function Todos() {
   useTitle('To-dos')
+  useSearchScope(TODOS_QUERY)
   const { todos } = useServices()
   const { route } = useLocation()
   const list = todos.todos.value

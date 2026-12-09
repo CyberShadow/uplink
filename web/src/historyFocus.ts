@@ -105,11 +105,16 @@ export function arrivingFocus(): string | null {
   return owed && owed.key === entry() ? owed.focus : null
 }
 
+/** Changes when history reaches an entry whose URL is already shown. */
+export function sameUrlTraversal(): number {
+  return sameUrlTraversals.value
+}
+
 /** Records the view's focus and gives it back on every return, even at
  * the same path. Runs after the view's own layout effects. */
 export function useEntryFocus(view: RefObject<HTMLElement>) {
   const { url } = useLocation()
-  const traversal = sameUrlTraversals.value
+  const traversal = sameUrlTraversal()
   useLayoutEffect(() => {
     const el = view.current!
     const enter = (event: FocusEvent) => record(event.target)

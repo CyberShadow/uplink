@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeServer } from '../test/server'
 import { Client } from './client'
 import type { MailStore } from './mail'
-import { KEEP_AT_MOST, KEEP_FOR, PAGE, conversationKey, threadOf } from './mail'
+import { KEEP_AT_MOST, KEEP_FOR, PAGE, conversationKey, operand, threadOf } from './mail'
+
+it('quotes a query operand containing Unicode whitespace', () => {
+  expect(operand('A\u0085B')).toBe('"A\u0085B"')
+})
 
 let server: FakeServer
 let client: Client
@@ -148,7 +152,7 @@ describe('MailStore', () => {
       mail.show(view)
       await vi.waitFor(() => expect(mail.list.value?.loaded).toBe(true))
     }
-    expect(queries()).toEqual(['is:mail account:"work" label:"Projects"', 'is:mail account:"a \\"b\\""', 'is:mail in:inbox'])
+    expect(queries()).toEqual(['is:mail account:work label:Projects', 'is:mail account:"a \\"b\\""', 'is:mail in:inbox'])
   })
 
   it('keeps a list left current a while, to show at once where it was', async () => {

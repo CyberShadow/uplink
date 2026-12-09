@@ -45,6 +45,7 @@ import { OVERDUE, pathOf, senders, UnreadOf, useParts, type OtherItemRow } from 
 import { Icon, type IconName } from './Icon'
 import { inboxUnread, labelName } from './Nav'
 import { useTitle } from '../title'
+import { useSearchScope } from '../searchScope'
 import { useLoadInView } from './loadInView'
 import { useListPlace } from './listPlace'
 import { List, rowId } from './List'
@@ -118,14 +119,15 @@ export function Mail(props: Props) {
   // path was), it shows still, with all its entries, saying so.
   const unlisted = openId !== null && list !== null && list.loaded && !opened
   useEffect(() => mail.showConversation(openId), [mail, openId])
-  // Of the conversation open, the entries in the list's scope.
-  const scope = list?.scope
+  // A conversation held open keeps the scope it last had in the window.
+  const scope = opened ? mail.conversationScope(opened) : null
   const entries = mail.open.value?.entries
   const shown = (entries && (unlisted ? entries : scope && entries.filter((e) => inScope(scope, e.labels)))) || null
   const openThread: Thread | null =
     shown && shown.length > 0
       ? { account: shown.at(-1)!.account, subject: shown.at(-1)!.subject, entries: shown }
       : null
+  useSearchScope(view.kind === 'message' ? null : mail.windowQuery(view), view.kind === 'search')
   useTitle(...(openThread ? [openThread.subject ?? '(no subject)'] : listTitle(mail, view)))
   // Those shown, which toggles go by; and what actions are done to.
   const targets: Thread[] =

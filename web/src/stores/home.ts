@@ -19,7 +19,12 @@ import type {
 import type { Requester, Subscriber } from '../connection'
 import { rowOf, type Row } from '../items'
 import { Loader, query } from './query'
+import { operand } from './mail'
 import { LiveWindow, UnseenWindow } from './window'
+
+export function bucketQuery(name: string): string {
+  return `bucket:${operand(name)}`
+}
 
 /** Told, of an urgency, what of its buckets was unseen (`null` before it
  * was first listed) and what is now (SPEC §12.16). */
@@ -67,9 +72,14 @@ export class HomeStore {
   /** Of each urgency that notifies, the unseen of its buckets. */
   private unseen: { urgency: Urgency; window: UnseenWindow }[] = []
   /** As last configured. */
-  private configured: Configured | null = null
+  private readonly configured = signal<Configured | null>(null)
   /** Those told what is unseen. */
   private listeners = new Set<UnseenListener>()
+
+  /** The definitions, available before the windows have listed. */
+  configuredBuckets(): readonly HomeBucket[] {
+    return this.configured.value?.buckets ?? []
+  }
 
   /** The buckets as configured, subscribed to anew if they changed. */
   private configuration = new Loader(async () => {
@@ -82,8 +92,8 @@ export class HomeStore {
       return
     }
     // As they were, their windows are current: the connection keeps them.
-    if (JSON.stringify(configured) === JSON.stringify(this.configured)) return
-    this.configured = configured
+    if (JSON.stringify(configured) === JSON.stringify(this.configured.peek())) return
+    this.configured.value = configured
     this.notifications.value = configured.notifications
     this.unseen.forEach(({ window }) => window.close())
     this.unseen = configured.notifying.map(({ urgency, query }) => {
@@ -162,7 +172,7 @@ export class HomeStore {
     batch(() => {
       this.buckets.value = this.windows.map(({ bucket, window }) => ({
         bucket,
-        rows: window.listed().map(({ item }) => rowOf(item, bucket.query)),
+        rows: window.listed().map(({ item }) => rowOf(item, bucketQuery(bucket.name))),
         more: window.shown!.more,
       }))
       this.keepFocus(before, this.rows.value)

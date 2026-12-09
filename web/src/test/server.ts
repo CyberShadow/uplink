@@ -2038,7 +2038,11 @@ export class FakeServer implements Requester, Subscriber, Blobs {
     // The query language as the client writes it: terms that must all
     // match, of account:, label: and in:, and words of the subject or
     // snippet.
-    const terms = [...query.matchAll(/(?:(\w+):)?(?:"((?:[^"\\]|\\.)*)"|(\S+))/g)].map(
+    // The simple word alternatives used by the search scope tests.
+    const alternatives = /^(?:\((\w+ OR \w+)\)(?: (.*))?|(\w+ OR \w+))$/.exec(query)
+    const either = alternatives && (alternatives[1] ?? alternatives[3]).toLowerCase().split(' or ')
+    const conjunction = alternatives ? (alternatives[2] ?? '') : query
+    const terms = [...conjunction.matchAll(/(?:(\w+):)?(?:"((?:[^"\\]|\\.)*)"|(\S+))/g)].map(
       ([, name, quoted, word]) => ({ name, value: quoted?.replace(/\\(.)/g, '$1') ?? word }),
     )
     const labels = this.accounts.flatMap((a) => a.labels)
@@ -2071,7 +2075,8 @@ export class FakeServer implements Requester, Subscriber, Blobs {
       within.length > 0 ? { type: 'within', labels: within } : { type: 'except', labels: hiding.map((l) => l.id) }
     const all = this.conversations(
       (e) => e.labels.some((l) => scope.labels.includes(l)) === (scope.type === 'within'),
-      (e) => matchers.every((m) => m(e)),
+      (e) => matchers.every((m) => m(e)) &&
+        (either === null || either.some((word) => `${e.subject} ${e.snippet}`.toLowerCase().includes(word))),
     )
     const start = after ? all.findIndex((c) => c.latest.id === after!.entry) + 1 : 0
     const page = all.slice(start, start + limit)
@@ -2139,6 +2144,27 @@ export class FakeServer implements Requester, Subscriber, Blobs {
   }
 
   private listItems(query: string, after: ItemPosition | null, limit: number): ServerResponse {
+    const alias = /^bucket:(?:"((?:[^"\\]|\\.)*)"|([^\p{White_Space}"()]+))$/iu.exec(query)
+    if (alias) {
+      const name = alias[1] === undefined ? alias[2] : alias[1].replace(/\\(["\\])/g, '$1')
+      const bucket = this.homeBuckets().find((b) => b.name.toLowerCase() === name.toLowerCase())
+      if (!bucket) throw new RequestError({ code: 'invalid', message: `no bucket ${name}` })
+      return this.listBucket(bucket.query, limit)
+    }
+    const todos = /^\(is:todo OR is:done\)(?: (.*))?$/.exec(query)
+    if (todos) {
+      const words = (todos[1] ?? '').toLowerCase().split(/\s+/)
+      const items = this.todos
+        .filter((todo) => words.every((word) => `${todo.title} ${todo.notes}`.toLowerCase().includes(word)))
+        .map((todo): Item => ({ kind: 'todo', todo }))
+      return {
+        type: 'items',
+        as_of: this.head(),
+        ...page(items, after, limit),
+        scope: { type: 'except', labels: [] },
+        partial_rooms: [],
+      }
+    }
     const { conversations, scope } = this.listEntries(query, null, Infinity)
     const words = query.split(/\s+/).filter((w) => w !== '' && !w.includes(':')).map((w) => w.toLowerCase())
     // Of mail alone, no other kind's text has them.

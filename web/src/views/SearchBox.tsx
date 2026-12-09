@@ -3,21 +3,29 @@ import { useLocation } from 'preact-iso'
 import { useRegion } from '../regions'
 import { rest } from '../rest'
 import { useServices } from '../context'
+import { sameUrlTraversal } from '../historyFocus'
 import { matchRoomRoute } from '../roomRoutes'
+import { extendableSearch, searchScope } from '../searchScope'
 import { searchPath } from './App'
 import { searchRoom } from './Room'
 import styles from './App.module.css'
 
-/** The box at the top: it searches the room on show, or else everything:
- * mail, rooms and their messages, to-dos and events. */
+/** Strip the query tokenizer’s whitespace. */
+function trimQuery(query: string): string {
+  return query.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
+}
+
+/** Searches the current room or starts with the current list’s query.
+ * Outside a room, clear the box to search everything. */
 export function SearchBox() {
-  const { route, path } = useLocation()
+  const { route, path, url } = useLocation()
   const { matrix } = useServices()
   const params = matchRoomRoute(path)?.params
   const roomId = params?.room
   const room = matrix.rooms.value?.find((r) => String(r.id) === roomId)
-  const match = path.match(/^\/search\/([^/]+)/)
-  const shown = room ? params!.words : match && decodeURIComponent(match[1])
+  const scope = searchScope()
+  const traversal = sameUrlTraversal()
+  const value = room ? (params!.words ?? '') : scope === null ? '' : extendableSearch(scope.query) + ' '
   const label = room ? `Search ${room.name}` : 'Search'
   const form = useRef<HTMLFormElement>(null)
   useRegion('search', form, () => form.current!.querySelector('input')!.focus())
@@ -29,9 +37,14 @@ export function SearchBox() {
       onSubmit={(event) => {
         event.preventDefault()
         const input = event.currentTarget.elements.namedItem('q') as HTMLInputElement
-        const query = input.value.trim()
+        const query = trimQuery(input.value)
+        input.value = value
         if (query && room) searchRoom(route, room.id, query, params!)
-        else if (query) route(searchPath(query))
+        else if (query) {
+          const unchanged = scope !== null && scope.search &&
+            (query === trimQuery(value) || query === trimQuery(scope.query))
+          if (!unchanged) route(searchPath(query))
+        }
         rest()
       }}
     >
@@ -40,9 +53,14 @@ export function SearchBox() {
         name="q"
         placeholder={label}
         aria-label={label}
-        // Keyed on the route, so the box shows the query on show.
-        key={`${roomId}:${shown}`}
-        defaultValue={shown ?? ''}
+        // Back or Forward can reach a different entry at the same URL.
+        key={JSON.stringify([url, traversal, value])}
+        defaultValue={value}
+        onFocus={(event) => {
+          const input = event.currentTarget
+          const end = input.value.length
+          input.setSelectionRange(end, end)
+        }}
         onKeyDown={(event) => {
           if (event.key === 'Escape') rest()
         }}

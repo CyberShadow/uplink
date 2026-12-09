@@ -116,8 +116,9 @@ export function inScope(scope: ListScope, labels: LabelId[]): boolean {
   return labels.some((l) => scope.labels.includes(l)) === (scope.type === 'within')
 }
 
-/** A value of the query language (SPEC §8.7), quoted. */
-export function quoted(value: string): string {
+/** A query operand, quoted when the tokenizer requires it (SPEC §8.7). */
+export function operand(value: string): string {
+  if (value !== '' && !/[\p{White_Space}"()]/u.test(value)) return value
   return `"${value.replace(/[\\"]/g, '\\$&')}"`
 }
 
@@ -227,7 +228,7 @@ export class MailStore {
   /** The conversation open, as last listed, once its window no longer
    * has it: it stays listed until closed, as Gmail keeps one read in a
    * search of the unread. */
-  private held: Listed<ListedItem> | null = null
+  private held: { listed: Listed<ListedItem>; scope: ListScope } | null = null
   /** Where the list on show was scrolled, as its view last said: to
    * scroll back to as it shows again, from a conversation, or as a list
    * kept. */
@@ -472,14 +473,18 @@ export class MailStore {
     const key = open && conversationKey(open)
     const items = this.window!.shown!.items
     // The conversation open stays, though it left.
-    this.held = key !== undefined && !items.has(key) ? (was?.items.get(key) ?? this.held)! : null
+    if (key === undefined || items.has(key)) this.held = null
+    else if (was !== null) {
+      const listed = was.items.get(key)
+      if (listed) this.held = { listed, scope: was.scope }
+    }
     this.showWindow()
   }
 
   /** Lists the window's items, and the conversation held open. */
   private showWindow() {
     const { items, more, scope, partialRooms } = this.window!.shown!
-    const listed = [...items.values(), ...(this.held ? [this.held] : [])].sort((a, b) =>
+    const listed = [...items.values(), ...(this.held ? [this.held.listed] : [])].sort((a, b) =>
       before(a.position, b.position),
     )
     const current = this.list.value!
@@ -527,8 +532,8 @@ export class MailStore {
 
   /** The query of a list's window: a search's own; else of mail alone,
    * as a list of a label, an account or the Inboxes is; `null` if the
-   * view's label does not exist. */
-  private windowQuery(view: View & { kind: 'search' | 'all' | 'inbox' | 'label' }): string | null {
+   * view's label does not exist. The search box starts with this query. */
+  windowQuery(view: View & { kind: 'search' | 'all' | 'inbox' | 'label' }): string | null {
     if (view.kind === 'search') return view.query
     const query = this.queryOf(view)
     return query === null ? null : `is:mail ${query}`
@@ -541,12 +546,12 @@ export class MailStore {
       case 'search':
         return view.query
       case 'all':
-        return `account:${quoted(view.account)}`
+        return `account:${operand(view.account)}`
       case 'inbox':
         return 'in:inbox'
       case 'label': {
         const label = this.labelOf(view)
-        return label ? `account:${quoted(view.account)} label:${quoted(label.name)}` : null
+        return label ? `account:${operand(view.account)} label:${operand(label.name)}` : null
       }
     }
   }
@@ -570,6 +575,12 @@ export class MailStore {
       this.error.value = (error as Error).message
       return null
     }
+  }
+
+  /** The scope of a listed conversation, including one held open after it left. */
+  conversationScope(conversation: Conversation): ListScope | null {
+    if (this.held?.listed.key === conversationKey(conversation)) return this.held.scope
+    return this.list.value?.scope ?? null
   }
 
   // ── the conversation open ───────────────────────────────────────────────

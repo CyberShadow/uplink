@@ -16,6 +16,7 @@ import { conversationKey, threadOf } from '../stores/mail'
 import type { Bucket } from '../stores/home'
 import { date, time } from '../format'
 import { homeMailPath, searchPath } from './App'
+import { bucketQuery } from '../stores/home'
 import { calendarPath } from './Calendar'
 import { LabelPicker } from './LabelPicker'
 import { List, rowId } from './List'
@@ -123,7 +124,7 @@ export function Home() {
           <section key={bucket.name} id={id(bucket)} class={styles.bucket} role="group" aria-label={bucket.name}>
             {/* The bucket as a list of its own, to work through. */}
             <h2>
-              <a href={searchPath(bucket.query)}>
+              <a href={searchPath(bucketQuery(bucket.name))}>
                 {bucket.name} <span class={styles.count}>{count(shown)}</span>
               </a>
             </h2>
@@ -157,7 +158,7 @@ export function Home() {
               </ul>
             )}
             {shown.more && (
-              <a class={styles.all} href={searchPath(bucket.query)}>
+              <a class={styles.all} href={searchPath(bucketQuery(bucket.name))}>
                 Show all {count(shown)}
               </a>
             )}

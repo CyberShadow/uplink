@@ -54,6 +54,12 @@ const SECTIONS: { title: string; rows: Row[] }[] = [
     ],
   },
   {
+    title: 'Home',
+    rows: [
+      ['bucket:Urgent', 'What Home lists under this bucket after excluding earlier buckets. Quote names with spaces, as in bucket:"Very urgent".'],
+    ],
+  },
+  {
     title: 'Rooms, to-dos and events',
     rows: [
       ['is:room', 'Rooms, and their messages; is:mail, is:todo and is:event too'],
@@ -100,6 +106,8 @@ export function SearchHelp() {
         which searches Trash or Spam instead, or everything. Words match a room's name and its messages' text (the
         latest 50 of them; a room's own search finds more), a to-do's title and notes, and an event's subject,
         location and preview. Dates are of a room's latest message, a to-do's creation and an event's start.
+        On a label or folder, All inboxes, All Mail, a search or To-dos, the box starts with the list's query.
+        Type to narrow the list or clear the box to search everything.
       </p>
       {SECTIONS.map((section) => (
         <section key={section.title}>
@@ -121,9 +129,9 @@ export function SearchHelp() {
         </section>
       ))}
       <p>
-        Operators, words and label names are not case-sensitive. An operator uplink does not know is an error
-        rather than text, as is a label that no account and no room has; quote it, as in <code>"re:lunch"</code>, to search for
-        the text. Dates are of UTC.
+        Operators, words, label names and bucket names are case-insensitive. Unknown operators, labels and
+        buckets cause errors. To search for literal text such as <code>re:lunch</code>, write <code>"re:lunch"</code>.
+        Dates are of UTC.
       </p>
     </article>
   )

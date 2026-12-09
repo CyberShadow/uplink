@@ -4,7 +4,7 @@
 // timeline, or in its thread.
 
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
-import type { Room, RoomEvent } from '../generated/protocol'
+import type { HomeBucket, Room, RoomEvent } from '../generated/protocol'
 import { useServices } from '../context'
 import { keepFocus } from '../keymap'
 import { dateTime } from '../format'
@@ -21,7 +21,7 @@ export function RoomSearch(props: {
   open: (event: RoomEvent, coversRoom: boolean) => void
 }) {
   const { room, words } = props
-  const { matrix } = useServices()
+  const { home, matrix } = useServices()
   // The search shown: its words, what was found, and whether there is more.
   const [found, setFound] = useState<{ words: string; events: RoomEvent[]; more: boolean } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -48,6 +48,7 @@ export function RoomSearch(props: {
   )
   useEffect(() => void search(words, null), [search, words])
   const stored = storedHistory(room)
+  const highlights = found === null ? null : searchHighlights(found.words, home.configuredBuckets())
 
   return (
     <SidePanel class={styles.thread} label="Search" title="Search messages" stops="button" back={null} close={props.close} up={props.escape}>
@@ -77,7 +78,7 @@ export function RoomSearch(props: {
                   <span class={styles.muted}>{dateTime(event.ts)}</span>
                 </span>
                 <span>
-                  <Marked text={shown(event).body ?? ''} query={found.words} />
+                  <Marked text={shown(event).body ?? ''} pattern={highlights} />
                 </span>
               </button>
             </li>
@@ -108,23 +109,39 @@ export function RoomSearch(props: {
 /** The words and phrases a query looks for in text, as it is written
  * (SPEC §8.7): not those of operators, nor those it excludes; a phrase,
  * quoted, exactly, and a word as a prefix. */
-function sought(query: string): { text: string; exact: boolean }[] {
-  const tokens = query.match(/-?"(?:[^"\\]|\\.)*"?|[^\s()"]+/g) ?? []
+function sought(query: string, buckets: readonly HomeBucket[]): { text: string; exact: boolean }[] {
+  const tokens = query.match(/-?(?:[A-Za-z][A-Za-z0-9_]*:)?"(?:[^"\\]|\\.)*"?|[^\p{White_Space}()"]+/gu) ?? []
   return tokens.flatMap((token) => {
-    if (token.startsWith('-') || token.includes(':') || token === 'OR') return []
+    if (token.startsWith('-') || token === 'OR') return []
+    const operator = /^([A-Za-z][A-Za-z0-9_]*):(.*)$/su.exec(token)
+    if (operator) {
+      if (operator[1].toLowerCase() !== 'bucket') return []
+      const name = unquote(operator[2]).toLowerCase()
+      const bucket = buckets.find((b) => b.name.toLowerCase() === name)
+      // Expanded definitions contain no bucket references.
+      return bucket ? sought(bucket.query, []) : []
+    }
     const exact = token.startsWith('"')
-    return [{ text: exact ? token.replace(/^"|"$/g, '').replace(/\\(.)/g, '$1') : token, exact }]
+    return [{ text: exact ? unquote(token) : token, exact }]
   })
 }
 
-/** The text, what `query` looks for in it marked, ignoring case: from the
- * start of a word, as the search matches it. */
-export function Marked(props: { text: string; query: string }) {
-  const phrases = sought(props.query).filter((w) => w.text !== '')
-  if (phrases.length === 0) return <>{props.text}</>
+function unquote(operand: string): string {
+  return operand.startsWith('"') ? operand.replace(/^"|"$/g, '').replace(/\\(.)/g, '$1') : operand
+}
+
+/** Matches highlighted text from the start of a word, ignoring case. */
+export function searchHighlights(query: string, buckets: readonly HomeBucket[] = []): RegExp | null {
+  const phrases = sought(query, buckets).filter((w) => w.text !== '')
+  if (phrases.length === 0) return null
   const alternatives = phrases.map(
     (w) => w.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (w.exact ? '(?![\\p{L}\\p{N}])' : ''),
   )
-  const pattern = new RegExp(`((?<![\\p{L}\\p{N}])(?:${alternatives.join('|')}))`, 'giu')
-  return <>{props.text.split(pattern).map((part, i) => (i % 2 === 1 ? <mark key={i}>{part}</mark> : part))}</>
+  return new RegExp(`((?<![\\p{L}\\p{N}])(?:${alternatives.join('|')}))`, 'giu')
+}
+
+/** The text, with the search's matching terms marked. */
+export function Marked({ text, pattern }: { text: string; pattern: RegExp | null }) {
+  if (pattern === null) return <>{text}</>
+  return <>{text.split(pattern).map((part, i) => (i % 2 === 1 ? <mark key={i}>{part}</mark> : part))}</>
 }
