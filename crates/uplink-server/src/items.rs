@@ -2,7 +2,7 @@
 //! rooms, to-dos and events, in one read, so as of one log position, and
 //! in one list, the most recently active first. Each domain matches its
 //! own; a term a kind lacks is false of it. The home view (SPEC §12.13) is
-//! the matches of its buckets' queries.
+//! the matches of its buckets' queries, which `bucket:` names in a search.
 
 use crate::seen::Watermark;
 use arc_swap::ArcSwap;
@@ -425,14 +425,44 @@ impl Items {
         self.attended.borrow().clone()
     }
 
+    /// Parse and resolve a room search against the current Home configuration.
+    pub fn query(&self, text: &str) -> Result<Query, ServerError> {
+        let now = now();
+        let said = uplink_query::parse(text, now).map_err(|e| invalid(e.0))?;
+        self.resolve(&said, UnknownNames::Invalid, now)
+    }
+
+    fn resolve(&self, said: &Query, unknown: UnknownNames, now: i64) -> Result<Query, ServerError> {
+        let buckets = std::cell::OnceCell::new();
+        uplink_query::resolve(said.clone(), &|name| {
+            let name_key = name.to_lowercase();
+            match buckets
+                .get_or_init(|| self.buckets(now))
+                .iter()
+                .find(|bucket| bucket.name.to_lowercase() == name_key)
+            {
+                Some(bucket) => Ok(bucket.query.clone()),
+                None => match unknown {
+                    UnknownNames::Invalid => {
+                        Err(uplink_query::Invalid(format!("no bucket {name}")))
+                    }
+                    UnknownNames::False => Ok(Query::Or(vec![])),
+                },
+            }
+        })
+        .map_err(|e| invalid(e.0))
+    }
+
     /// How many conversations `query` lists, as `list` lists them.
     pub async fn count(&self, query: String) -> Response {
-        let query = uplink_query::parse(&query, now()).map_err(|e| invalid(e.0))?;
+        let now = now();
+        let said = uplink_query::parse(&query, now).map_err(|e| invalid(e.0))?;
         let this = self.clone();
         self.reader
             .read(move |conn| {
                 let tx = conn.transaction().map_err(|e| internal(e.into()))?;
-                this.check_names(&tx, &query)?;
+                this.check_names(&tx, &said)?;
+                let query = this.resolve(&said, UnknownNames::Invalid, now)?;
                 let count = mail::count(&tx, &this.mail_accounts, &query, Unknown::False)
                     .map_err(list_error)?;
                 Ok(ServerResponse::ConversationCount { count })
@@ -443,12 +473,14 @@ impl Items {
     /// The entries of every conversation `query` lists, as `list` lists
     /// them, each conversation's oldest first.
     pub async fn matching(&self, query: String) -> Result<Vec<Vec<EntryId>>, ServerError> {
-        let query = uplink_query::parse(&query, now()).map_err(|e| invalid(e.0))?;
+        let now = now();
+        let said = uplink_query::parse(&query, now).map_err(|e| invalid(e.0))?;
         let this = self.clone();
         self.reader
             .read(move |conn| {
                 let tx = conn.transaction().map_err(|e| internal(e.into()))?;
-                this.check_names(&tx, &query)?;
+                this.check_names(&tx, &said)?;
+                let query = this.resolve(&said, UnknownNames::Invalid, now)?;
                 mail::matching(&tx, &this.mail_accounts, &query, Unknown::False).map_err(list_error)
             })
             .await
@@ -502,7 +534,8 @@ impl Items {
         let now = now();
         let today = uplink_query::today(now);
         // It listed, so it parses; its names were known then.
-        let query = uplink_query::parse(&query, now).map_err(|e| invalid(e.0))?;
+        let said = uplink_query::parse(&query, now).map_err(|e| invalid(e.0))?;
+        let query = self.resolve(&said, unknown, now)?;
         let this = self.clone();
         self.reader
             .read(move |conn| {
@@ -641,15 +674,16 @@ impl Items {
     ) -> Result<(TxLogId, Page, Vec<uplink_protocol::matrix::RoomId>), ServerError> {
         let now = now();
         let today = uplink_query::today(now);
-        let query = uplink_query::parse(&query, now).map_err(|e| invalid(e.0))?;
+        let said = uplink_query::parse(&query, now).map_err(|e| invalid(e.0))?;
         let this = self.clone();
         self.reader
             .read(move |conn| {
                 let tx = conn.transaction().map_err(|e| internal(e.into()))?;
                 match unknown {
-                    UnknownNames::Invalid => this.check_names(&tx, &query)?,
+                    UnknownNames::Invalid => this.check_names(&tx, &said)?,
                     UnknownNames::False => {}
                 }
+                let query = this.resolve(&said, unknown, now)?;
                 let rooms = Rooms::of(&this.rooms, &tx).map_err(internal)?;
                 let as_of = rooms.as_of();
                 let others = others(&tx, &rooms, &query, today, now)?;
@@ -810,16 +844,17 @@ impl Items {
         limit: u32,
     ) -> Result<Listing<Unseen>, ServerError> {
         let now = now();
-        let query = uplink_query::parse(&query, now).map_err(|e| invalid(e.0))?;
+        let said = uplink_query::parse(&query, now).map_err(|e| invalid(e.0))?;
         let this = self.clone();
         let attended = self.attended();
         self.reader
             .read(move |conn| {
                 let tx = conn.transaction().map_err(|e| internal(e.into()))?;
                 match unknown {
-                    UnknownNames::Invalid => this.check_names(&tx, &query)?,
+                    UnknownNames::Invalid => this.check_names(&tx, &said)?,
                     UnknownNames::False => {}
                 }
+                let query = this.resolve(&said, unknown, now)?;
                 let rooms = Rooms::of(&this.rooms, &tx).map_err(internal)?;
                 let seen = Seen::load(&tx, &attended).map_err(internal)?;
                 // One too many of each: the first after those listed is
@@ -922,7 +957,7 @@ impl Items {
     /// The buckets, each with its query less the items of those before
     /// it (`-has:(…)`, not `-(…)`, which is of each message: a room with
     /// a message of an earlier bucket and one not would be in both): so an
-    /// item is in the first that matches it.
+    /// item is in the first that matches it. This is also what `bucket:` expands to.
     fn buckets(&self, now: i64) -> Vec<Bucket> {
         let mut before: Vec<String> = vec![];
         let mut buckets = vec![];
@@ -993,8 +1028,8 @@ impl Items {
         })
     }
 
-    /// Fails on a label or account no kind has: a misspelt name lists
-    /// nothing, as in a list of mail.
+    /// Fails on a label or account no kind has. Bucket expansions use
+    /// Home’s rule for missing names, so this checks only what was written.
     fn check_names(&self, tx: &Transaction, query: &Query) -> Result<(), ServerError> {
         for term in uplink_query::terms(query) {
             match term {
@@ -1151,6 +1186,137 @@ mod tests {
                     }
                 }),
             }],
+        }
+    }
+
+    #[tokio::test]
+    async fn room_search_resolves_bucket_names() {
+        use crate::Services;
+        use uplink_protocol::ClientRequest;
+        use uplink_realtime::Backend;
+
+        let dir = tempfile::tempdir().unwrap();
+        let reader = || uplink_storage::open_reader(dir.path()).unwrap();
+        let mut registry = Registry::new();
+        uplink_matrix::register(&mut registry);
+        let hub = Arc::new(Hub::new(16));
+        let dispatcher = Dispatcher::new(
+            uplink_storage::open(dir.path()).unwrap(),
+            registry,
+            hub.clone(),
+        );
+        let message = |id: &str, body: &str| {
+            let raw = serde_json::json!({
+                "type": "m.room.message",
+                "event_id": id,
+                "sender": "@bob:x",
+                "origin_server_ts": now(),
+                "content": { "msgtype": "m.text", "body": body },
+            });
+            uplink_matrix::rooms::ObservedEvent::parse(
+                &raw.to_string(),
+                None,
+                uplink_protocol::matrix::Encryption::None,
+            )
+            .unwrap()
+        };
+        dispatcher
+            .observe(
+                "mx".into(),
+                room(
+                    TxLogId(0),
+                    "!r:x",
+                    Membership::Joined,
+                    vec![message("$rent", "Pay rent"), message("$lunch", "Get lunch")],
+                ),
+            )
+            .await
+            .unwrap();
+        let rooms = RoomsView::kept(
+            &dispatcher,
+            vec![uplink_matrix::service::ConfiguredAccount {
+                id: "mx".into(),
+                mxid: "@me:x".into(),
+                history_members: 100,
+            }],
+        )
+        .unwrap();
+        let items = Items::new(
+            vec![reader()],
+            vec![],
+            rooms.clone(),
+            vec![],
+            NOTIFICATIONS,
+            hub.attended(),
+        );
+        items.configure_home(
+            vec![HomeBucket {
+                name: "Bills".into(),
+                query: "rent".into(),
+                badge: None,
+            }],
+            NOTIFICATIONS,
+        );
+        let matrix_reader = reader();
+        let room_id = uplink_matrix::rooms::room_ids(&matrix_reader, "mx", &["!r:x".into()])
+            .unwrap()[0]
+            .unwrap();
+        let services = Services {
+            mail: crate::Mail::new(
+                dispatcher.clone(),
+                reader(),
+                dir.path(),
+                vec![],
+                std::time::Duration::from_secs(10),
+            ),
+            matrix: crate::Matrix::new(
+                dispatcher.clone(),
+                matrix_reader,
+                rooms,
+                uplink_storage::store::Store::blobs(dir.path()),
+            ),
+            outbox: crate::Outbox::new(reader()),
+            items,
+            todos: crate::Todos::new(dispatcher.clone(), reader()),
+            calendar: crate::Calendar::new(dispatcher.clone(), reader(), vec![]),
+            reader: Arc::new(uplink_tx_log::LogReader::new(reader(), 16)),
+            dispatcher,
+        };
+        let search = |query: &str| {
+            services.handle(ClientRequest::SearchRoom {
+                room: room_id,
+                query: query.into(),
+                before: None,
+                limit: 10,
+            })
+        };
+        let events = |response: Response| match response.unwrap() {
+            ServerResponse::RoomSearch {
+                events,
+                more: false,
+                ..
+            } => events,
+            other => panic!("expected a room search page, got {other:?}"),
+        };
+        let expanded = events(search("(rent)").await.response().await);
+        assert_eq!(
+            expanded
+                .iter()
+                .map(|event| event.event_id.as_str())
+                .collect::<Vec<_>>(),
+            ["$rent"]
+        );
+        assert_eq!(
+            events(search("bucket:Bills").await.response().await),
+            expanded
+        );
+        for (query, message) in [
+            ("bucket:Nope", "no bucket Nope"),
+            (" ", "the query is empty"),
+        ] {
+            let error = search(query).await.response().await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::Invalid);
+            assert_eq!(error.message, message);
         }
     }
 
@@ -1716,18 +1882,23 @@ mod tests {
             NOTIFICATIONS,
             dispatcher.hub().attended(),
         );
-        let queries = ["newer_than:1d", "due:today", "newer_than:1d OR due:today"];
+        let buckets = [
+            ("Today", "due:today"),
+            ("Recent", "newer_than:1d"),
+            ("Either", "newer_than:1d OR due:today"),
+        ];
         items.configure_home(
-            queries
-                .iter()
-                .map(|query| HomeBucket {
-                    name: query.to_string(),
-                    query: query.to_string(),
+            buckets
+                .into_iter()
+                .map(|(name, query)| HomeBucket {
+                    name: name.into(),
+                    query: query.into(),
                     badge: Some(Badge::Count),
                 })
                 .collect(),
             NOTIFICATIONS,
         );
+        let queries = buckets.map(|(_, query)| query);
         let window = |query: &str, held, changed| {
             items.window(query.into(), UnknownNames::False, 10, held, changed)
         };
@@ -1740,6 +1911,10 @@ mod tests {
         for query in queries {
             listed.push(window(query, anew(), Changed::everything()).await.unwrap());
         }
+        let today = window("bucket:Today", anew(), Changed::everything())
+            .await
+            .unwrap();
+        assert!(today.listed.is_empty());
         let (badged, _) = items.badged().await.unwrap();
         // A day on: the mail is older, the to-do due.
         let writer =
@@ -1763,6 +1938,25 @@ mod tests {
             assert_ne!(kept.listed, listing.listed, "{query}: time moved it");
             assert_eq!(kept.listed, anew.listed, "{query}");
         }
+        let kept_today = window(
+            "bucket:Today",
+            uplink_realtime::Held {
+                items: today.listed,
+                next: today.next,
+                partial_rooms: today.partial_rooms,
+            },
+            Changed::time(),
+        )
+        .await
+        .unwrap();
+        let ServerResponse::Home { buckets, .. } = items.home().unwrap() else {
+            panic!("expected home buckets");
+        };
+        let today = window(&buckets[0].query, anew(), Changed::everything())
+            .await
+            .unwrap();
+        assert_eq!(today.listed.len(), 1);
+        assert_eq!(kept_today.listed, today.listed);
         let (kept, badges) = items.rebadged(badged, Changed::time()).await.unwrap();
         let (anew, badges_anew) = items.badged().await.unwrap();
         let held = |b: &Badged| b.buckets.iter().map(|b| b.held.clone()).collect::<Vec<_>>();
@@ -1914,6 +2108,38 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let unseen = || async { names(list_unseen().await) };
+        items.configure_home(
+            [
+                ("Starred", "is:starred"),
+                ("Unread", "is:unread OR is:invite OR tag:nowhere"),
+            ]
+            .into_iter()
+            .map(|(name, query)| HomeBucket {
+                name: name.into(),
+                query: query.into(),
+                badge: None,
+            })
+            .collect(),
+            NOTIFICATIONS,
+        );
+        let alias = "bucket:unread";
+        assert_eq!(
+            items
+                .unseen(alias.into(), UnknownNames::Invalid, 10)
+                .await
+                .unwrap()
+                .listed,
+            list_unseen().await
+        );
+        assert!(matches!(
+            items.count(alias.into()).await.unwrap(),
+            ServerResponse::ConversationCount { count: 1 }
+        ));
+        let matching = items.matching(alias.into()).await.unwrap();
+        assert_eq!(matching.len(), 1);
+        assert_eq!(matching[0].len(), 2);
+        assert_eq!(matching, items.matching(query.into()).await.unwrap());
+
         // The newest first: the invitation, as stored; of t, each entry;
         // not u, which is starred.
         let listed = list_unseen().await;
@@ -2129,6 +2355,11 @@ mod tests {
             "no label or tag work"
         );
 
+        // A to-do that survives the earlier buckets also exercises Else's alias.
+        todos
+            .create("Buy milk".into(), String::new(), None, None, None)
+            .await
+            .unwrap();
         // An item is in the first bucket that matches it; a name no kind
         // has is false.
         let bucket = |name: &str, query: &str, badge| HomeBucket {
@@ -2197,7 +2428,7 @@ mod tests {
             [
                 ("Now", vec!["Rent talk".to_owned()]),
                 ("Rent", vec!["Pay rent".to_owned()]),
-                ("Else", vec![]),
+                ("Else", vec!["Buy milk".to_owned()]),
             ]
         );
         assert_eq!(notifications, NOTIFICATIONS);
@@ -2240,6 +2471,130 @@ mod tests {
             "no label or tag nowhere"
         );
 
+        let anew = || uplink_realtime::Held {
+            items: vec![],
+            next: None,
+            partial_rooms: vec![],
+        };
+        let window = |query: &str, unknown, held, changed| {
+            items.window(query.into(), unknown, 10, held, changed)
+        };
+        for (alias, expanded) in [
+            ("bucket:Else", &windows[2].1),
+            ("bucket:else", &windows[2].1),
+            ("bucket:Now", &windows[0].1),
+            ("bucket:Rent", &windows[1].1),
+        ] {
+            let ServerResponse::Items { items: found, .. } = list(alias).await.unwrap() else {
+                panic!("expected an item page");
+            };
+            assert_eq!(found, expanded.listed, "{alias}");
+        }
+        assert_eq!(names(list("bucket:Rent rent").await), ["Pay rent"]);
+        assert!(names(list("bucket:Rent nowhere").await).is_empty());
+
+        for error in [
+            list("bucket:Nope").await.unwrap_err(),
+            items.count("bucket:Nope".into()).await.unwrap_err(),
+            items.matching("bucket:Nope".into()).await.unwrap_err(),
+            window(
+                "bucket:Nope",
+                UnknownNames::Invalid,
+                anew(),
+                Changed::everything(),
+            )
+            .await
+            .err()
+            .unwrap(),
+        ] {
+            assert_eq!(error.code, ErrorCode::Invalid);
+            assert_eq!(error.message, "no bucket Nope");
+        }
+        let missing = window(
+            "bucket:Nope",
+            UnknownNames::False,
+            anew(),
+            Changed::everything(),
+        )
+        .await
+        .unwrap();
+        assert!(missing.listed.is_empty());
+
+        let expanded = &windows[1].1;
+        let alias = window(
+            "bucket:Rent",
+            UnknownNames::Invalid,
+            anew(),
+            Changed::everything(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(alias.listed, expanded.listed);
+        let Item::Todo { todo } = &alias.listed[0] else {
+            panic!("expected a to-do");
+        };
+        todos
+            .edit(
+                todo.id,
+                uplink_protocol::todos::TodoEdit::Title {
+                    title: "Pay the rent".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let changed = Changed {
+            todos: vec![todo.id],
+            ..Changed::default()
+        };
+        let held = |listing: &Listing<Item>| uplink_realtime::Held {
+            items: listing.listed.clone(),
+            next: listing.next.clone(),
+            partial_rooms: listing.partial_rooms.clone(),
+        };
+        let kept = window(
+            "bucket:Rent",
+            UnknownNames::Invalid,
+            held(&alias),
+            changed.clone(),
+        )
+        .await
+        .unwrap();
+        let kept_expanded = window(
+            &buckets[1].query,
+            UnknownNames::False,
+            held(expanded),
+            changed,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            kept.listed.iter().map(name).collect::<Vec<_>>(),
+            ["Pay the rent"]
+        );
+        assert_eq!(kept.listed, kept_expanded.listed);
+        assert_eq!(kept.next, kept_expanded.next);
+
+        items.configure_home(
+            vec![
+                bucket("Now", "is:invite", Some(Badge::Alert)),
+                bucket("Bills", "rent", Some(Badge::Count)),
+                bucket("Else", "tag:nowhere OR is:todo", Some(Badge::Dot)),
+            ],
+            NOTIFICATIONS,
+        );
+        let renamed = window(
+            "bucket:Rent",
+            UnknownNames::Invalid,
+            held(&kept),
+            Changed::everything(),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(renamed.code, ErrorCode::Invalid);
+        assert_eq!(renamed.message, "no bucket Rent");
+        assert_eq!(names(list("bucket:Bills").await), ["Pay the rent"]);
+
         // The badged ones' marks, each kind apart.
         let Item::Room { room, .. } = &windows[0].1.listed[0] else {
             panic!()
@@ -2249,22 +2604,23 @@ mod tests {
             alert: 1,
             ..Mark::default()
         };
-        let count = Mark {
+        let todo_mark = Mark {
             count: 1,
+            dot: true,
             ..Mark::default()
         };
         assert_eq!(
             items.badged().await.unwrap().1,
             Badges {
-                // An invitation counts as one.
+                // An invitation counts as one, and Else has an unseen to-do.
                 marks: Marks {
                     home: Mark {
                         alert: 1,
                         count: 1,
-                        dot: false
+                        dot: true
                     },
                     rooms: vec![(room, alert)],
-                    todos: count,
+                    todos: todo_mark,
                     ..Marks::default()
                 },
             }

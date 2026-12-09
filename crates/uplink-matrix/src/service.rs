@@ -22,7 +22,6 @@ use crate::{
 };
 use matrix_sdk::ruma::events::room::MediaSource as MatrixMediaSource;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use uplink_protocol::{
     compose::{BlobId, DraftAttachmentId, Splice},
     matrix::{
@@ -33,6 +32,7 @@ use uplink_protocol::{
     },
     ErrorCode, ServerError, ServerResponse,
 };
+use uplink_query::Query;
 use uplink_realtime::Answer;
 use uplink_storage::{
     rusqlite::{params, Connection, OptionalExtension},
@@ -881,7 +881,7 @@ impl Matrix {
     pub async fn search_room(
         &self,
         room: RoomId,
-        query: String,
+        query: Query,
         before: Option<RoomEventId>,
         limit: u32,
     ) -> Response {
@@ -891,14 +891,9 @@ impl Matrix {
                 format!("limit must be between 1 and {MAX_LIMIT}"),
             ));
         }
-        if query.trim().is_empty() {
+        if query == Query::And(vec![]) {
             return Err(error(ErrorCode::Invalid, "the query is empty".into()));
         }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("the clock is after 1970")
-            .as_millis() as i64;
-        let query = uplink_query::parse(&query, now).map_err(|e| error(ErrorCode::Invalid, e.0))?;
         let view = self.rooms.clone();
         self.reader
             .read(move |conn| {

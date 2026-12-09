@@ -2874,6 +2874,22 @@ pub(crate) mod service {
     }
 }
 
+#[test]
+fn legacy_conversation_listing_refuses_bucket_queries() {
+    use crate::query::{conversations, ListError, Unknown};
+
+    let db = Db::new();
+    let mut conn = db.reader();
+    let tx = conn.transaction().unwrap();
+    let query = uplink_query::parse("bucket:x", 0).unwrap();
+    let Err(ListError::Invalid(error)) =
+        conversations(&tx, &accounts_a_b(), &query, Unknown::Refuse, None, 10)
+    else {
+        panic!("expected an invalid query");
+    };
+    assert_eq!(error.0, "bucket: lists every kind: search it");
+}
+
 /// The conversations `query` lists, with accounts `a` and `b`.
 fn list(
     conn: &mut Connection,

@@ -2541,7 +2541,7 @@ mod relations {
         let room = db.room().await.id;
         let search = |query: &str, before: Option<RoomEventId>, limit: u32| {
             let db = &db;
-            let query = query.to_owned();
+            let query = uplink_query::parse(query, 0).unwrap();
             async move {
                 match db
                     .matrix
@@ -2606,7 +2606,7 @@ mod relations {
         assert_eq!((ids(&page), more), (vec!["$2", "$1"], false));
         assert!(db
             .matrix
-            .search_room(room, " ".into(), None, 10)
+            .search_room(room, uplink_query::parse(" ", 0).unwrap(), None, 10)
             .await
             .is_err());
     }

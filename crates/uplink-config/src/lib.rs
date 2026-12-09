@@ -789,7 +789,12 @@ impl Config {
         for bucket in &self.home {
             anyhow::ensure!(!bucket.name.trim().is_empty(), "a bucket has no name");
             anyhow::ensure!(
-                names.insert(&bucket.name),
+                !bucket.name.contains('\0'),
+                "bucket {:?}: its name cannot contain NUL",
+                bucket.name
+            );
+            anyhow::ensure!(
+                names.insert(bucket.name.to_lowercase()),
                 "two buckets are named {:?}",
                 bucket.name
             );
@@ -798,8 +803,15 @@ impl Config {
                 "bucket {:?} has no query",
                 bucket.name
             );
-            uplink_query::parse(&bucket.query, 0)
+            let parsed = uplink_query::parse(&bucket.query, 0)
                 .map_err(|e| anyhow::anyhow!("bucket {:?}: {}", bucket.name, e.0))?;
+            anyhow::ensure!(
+                !uplink_query::terms(&parsed)
+                    .iter()
+                    .any(|term| matches!(term, uplink_query::Term::Bucket(_))),
+                "bucket {:?}: bucket: cannot be in a bucket's query",
+                bucket.name
+            );
         }
         Ok(())
     }
@@ -1563,6 +1575,23 @@ accounts:
             refused("home:\n  - name: A\n    query: x\n  - name: A\n    query: y\n")
                 .contains("two buckets are named \"A\"")
         );
+        assert!(
+            refused("home:\n  - name: Now\n    query: x\n  - name: now\n    query: y\n")
+                .contains("two buckets are named \"now\"")
+        );
+        assert!(refused(
+            r#"home:
+  - name: "Now\0Later"
+    query: x
+"#
+        )
+        .contains(r#"bucket "Now\0Later": its name cannot contain NUL"#));
+        for query in ["bucket:Other", "is:todo -has:(bucket:Other)"] {
+            assert!(
+                refused(&format!("home:\n  - name: X\n    query: {query}\n"))
+                    .contains("bucket \"X\": bucket: cannot be in a bucket's query")
+            );
+        }
         assert!(refused("home:\n  - name: ' '\n    query: x\n").contains("no name"));
         assert!(refused("home:\n  - name: A\n    query: ''\n").contains("no query"));
         assert!(refused("home:\n  - name: A\n    query: 'is:nonsense'\n").contains("bucket \"A\""));

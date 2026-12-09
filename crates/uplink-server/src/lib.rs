@@ -1267,7 +1267,10 @@ impl Backend for Services {
                 query,
                 before,
                 limit,
-            } => self.matrix.search_room(room, query, before, limit).await,
+            } => match self.items.query(&query) {
+                Ok(query) => self.matrix.search_room(room, query, before, limit).await,
+                Err(error) => Err(error),
+            },
             ClientRequest::PreviewUrl { room, event, url } => {
                 return self.matrix.preview_url(room, event, url).await.into()
             }

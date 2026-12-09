@@ -370,6 +370,9 @@ impl Compiler<'_> {
         let sql = |f: Box<dyn Fn(&str) -> String>| Ok(Condition::Sql(f));
         match term {
             Term::Text { .. } => unreachable!("text is FTS"),
+            Term::Bucket(_) => Err(ListError::Invalid(Invalid(
+                "bucket: lists every kind: search it".into(),
+            ))),
             Term::Me(fields) => {
                 let accounts: Vec<(String, Vec<Identity>)> = self
                     .accounts

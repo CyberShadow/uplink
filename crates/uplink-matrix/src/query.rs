@@ -596,6 +596,7 @@ fn of_room(
         ),
         // Of everything, as Trash and Spam are not of rooms.
         Term::Anywhere => Some(true),
+        Term::Bucket(_) => unreachable!("the server resolves bucket: before a query runs"),
         Term::Has(_) => unreachable!("Rooms::of_room decides has:(…)"),
         // Of its messages.
         Term::Text {
@@ -834,6 +835,7 @@ impl Cond {
             | Term::Space(_)
             | Term::Among(_)
             | Term::Has(_) => of_rooms(term),
+            Term::Bucket(_) => unreachable!("the server resolves bucket: before a query runs"),
             // Of mail, or of other kinds.
             Term::Text {
                 fields: Some(Fields::To | Fields::Cc | Fields::Subject),

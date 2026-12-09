@@ -1,6 +1,7 @@
 //! The query language (SPEC §8.7): what lists, searches and the home
 //! view's buckets are written in, of mail, rooms, to-dos and events.
-//! Parsing only; each kind's crate resolves names and runs it.
+//! Each kind’s crate resolves names and runs the parsed query. The server
+//! resolves `bucket:` first because it knows the Home configuration.
 //!
 //! Terms are words (each a prefix of a word in the item), "exact phrases"
 //! and `operator:value`s; terms side by side must all match, and `OR`,
@@ -45,6 +46,9 @@ pub enum Term {
     Anywhere,
     /// The account, by id or address.
     Account(String),
+    /// What Home lists under this name, ignoring case: its query less
+    /// earlier buckets’. The server replaces it with [`resolve`].
+    Bucket(String),
     HasAttachment,
     /// Received at or after this time, in unix ms.
     After(i64),
@@ -183,6 +187,7 @@ impl fmt::Display for Invalid {
 
 /// The operators, as an unknown one's error lists them.
 pub const OPERATORS: &[&str] = &[
+    "bucket",
     "from",
     "to",
     "cc",
@@ -233,6 +238,29 @@ pub fn parse(query: &str, now: i64) -> Result<Query, Invalid> {
         Some(Token::Close) => Err(invalid("unmatched )")),
         Some(token) => unreachable!("the parser stops only at ) or the end, not at {token:?}"),
     }
+}
+
+/// Replace bucket references throughout a parsed query.
+pub fn resolve(
+    query: Query,
+    bucket: &impl Fn(&str) -> Result<Query, Invalid>,
+) -> Result<Query, Invalid> {
+    Ok(match query {
+        Query::And(all) => Query::And(
+            all.into_iter()
+                .map(|q| resolve(q, bucket))
+                .collect::<Result<_, _>>()?,
+        ),
+        Query::Or(any) => Query::Or(
+            any.into_iter()
+                .map(|q| resolve(q, bucket))
+                .collect::<Result<_, _>>()?,
+        ),
+        Query::Not(q) => Query::Not(Box::new(resolve(*q, bucket)?)),
+        Query::Term(Term::Has(q)) => Query::Term(Term::Has(Box::new(resolve(*q, bucket)?))),
+        Query::Term(Term::Bucket(name)) => return bucket(&name),
+        Query::Term(term) => Query::Term(term),
+    })
 }
 
 fn invalid(message: impl Into<String>) -> Invalid {
@@ -486,6 +514,7 @@ fn operator(name: &str, value: &str, quoted: bool, now: i64) -> Result<Query, In
         )
     };
     match name {
+        "bucket" => term(Term::Bucket(value.to_owned())),
         "from" => text(Fields::From),
         "to" => text(Fields::To),
         "cc" => text(Fields::Cc),
@@ -785,6 +814,39 @@ mod tests {
 
     fn err(query: &str) -> String {
         parse(query, 0).unwrap_err().0
+    }
+
+    #[test]
+    fn bucket_names_are_parsed_verbatim() {
+        let bucket = |name: &str| Query::Term(Term::Bucket(name.into()));
+        assert_eq!(ok("bucket:Urgent"), bucket("Urgent"));
+        assert_eq!(ok(r#"bucket:"Very urgent""#), bucket("Very urgent"));
+        assert_eq!(ok(r#"BUCKET:"a \"b\"""#), bucket("a \"b\""));
+        assert_eq!(ok("-bucket:x"), not(bucket("x")));
+        assert_eq!(
+            ok("has:(bucket:x)"),
+            Query::Term(Term::Has(Box::new(bucket("x"))))
+        );
+        assert_eq!(err("bucket:"), "bucket: needs a value");
+        assert!(err("re:hello").contains("bucket"));
+    }
+
+    #[test]
+    fn bucket_resolution_preserves_query_structure() {
+        let query = ok("label:INBOX (bucket:x OR -has:(bucket:y))");
+        let bucket = |name: &str| match name {
+            "x" => Ok(ok("is:todo OR is:done")),
+            "y" => Ok(ok("is:mail is:unread")),
+            _ => Err(Invalid(format!("no bucket {name}"))),
+        };
+        assert_eq!(
+            resolve(query, &bucket).unwrap(),
+            ok("label:INBOX ((is:todo OR is:done) OR -has:(is:mail is:unread))")
+        );
+        assert_eq!(
+            resolve(ok("has:(bucket:missing)"), &bucket).unwrap_err().0,
+            "no bucket missing"
+        );
     }
 
     #[test]

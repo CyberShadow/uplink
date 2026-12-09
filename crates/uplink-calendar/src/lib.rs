@@ -405,6 +405,7 @@ pub fn matching(tx: &Transaction, query: &Query, now: i64) -> Result<Vec<Calenda
 fn term_matches(event: &CalendarEvent, term: &Term) -> bool {
     match term {
         // An event is its own one message.
+        Term::Bucket(_) => unreachable!("the server resolves bucket: before a query runs"),
         Term::Has(query) => uplink_query::matches(query, &|term| term_matches(event, term)),
         Term::Text {
             fields: None,

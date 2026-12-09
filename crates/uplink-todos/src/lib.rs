@@ -89,6 +89,7 @@ fn query_matches(todo: &Todo, query: &Query, today: &str) -> bool {
 fn term_matches(todo: &Todo, term: &Term, today: &str) -> bool {
     match term {
         // A to-do is its own one message.
+        Term::Bucket(_) => unreachable!("the server resolves bucket: before a query runs"),
         Term::Has(query) => query_matches(todo, query, today),
         Term::Text {
             fields: None,
