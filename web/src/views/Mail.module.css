@@ -170,8 +170,8 @@
   text-overflow: ellipsis;
 }
 
-/* The subject and snippet, then how many are unread at the end: apart
-   from the count after the senders, which is of all. */
+/* The subject and snippet, then the bucket's name and unread count.
+   The count after the senders is of all messages. */
 .summary,
 .detail {
   display: flex;
@@ -189,6 +189,24 @@
 .badge {
   flex: none;
   display: flex;
+  gap: 4px;
+}
+
+/* Leave room for the snippet in the shared summary column. */
+.summary .badge:where(:has(> .bucketPill)) {
+  max-width: 50%;
+}
+
+.badge > .bucketPill {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.badge:empty {
+  display: none;
 }
 
 /* A conversation's count of messages. */
@@ -382,6 +400,7 @@
   .row .badge {
     grid-area: badge;
     justify-self: end;
+    max-width: none;
   }
 
   .row .subject,

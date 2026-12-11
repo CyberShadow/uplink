@@ -649,7 +649,8 @@ pub enum ServerResponse {
     Home {
         buckets: Vec<HomeBucket>,
         /// How many items of each bucket home shows, of a window of as
-        /// many: the server keeps those listed (SPEC §5.7).
+        /// many, or of [`BADGED_WINDOW`] for an `alert` or `count` bucket:
+        /// the server keeps those listed (SPEC §5.7).
         limit: u32,
         notifications: Notifications,
         /// Of each urgency that some bucket notifies with, the query of
@@ -871,6 +872,10 @@ pub struct HomeBucket {
     /// ([`UnknownNames::False`]): its query, less what earlier buckets
     /// list.
     pub query: String,
+    /// How it shows on the icon and in the nav (SPEC §12.14), and so
+    /// on rows of mail elsewhere. An `alert` or `count` bucket has a
+    /// [`BADGED_WINDOW`]-item window.
+    pub badge: Option<Badge>,
 }
 
 /// How notifications are configured (SPEC §3.2, §12.16).
@@ -1047,6 +1052,14 @@ pub struct SubscriptionId(pub u64);
 
 /// The most items a page, or a window's widening, may ask for.
 pub const MAX_PAGE: u32 = 500;
+
+/// How many items home's window of a bucket badged `alert` or `count`
+/// is of (SPEC §12.13): rows of mail elsewhere name the bucket holding
+/// them from it (§12.14). Bounded so that a botched import or alert
+/// rule, putting thousands of conversations in such a bucket, cannot
+/// make the client unusable; rows past it lack the name. A page's
+/// most, as a window is subscribed to in one.
+pub const BADGED_WINDOW: u32 = MAX_PAGE;
 
 /// What changed of a subscription's window (SPEC §5.7): applied to what
 /// the client has of it, it gives what the window has now, in their

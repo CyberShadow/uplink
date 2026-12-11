@@ -2,6 +2,7 @@ import { signal } from '@preact/signals'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/preact'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BADGED_WINDOW } from '../generated/protocol'
 import type { Badges, Entry, Marks, MemberState, RoomEvent, Unseen } from '../generated/protocol'
 import DEFAULT_SOUND from '../assets/notification.wav'
 import { Client } from '../stores/client'
@@ -10,6 +11,7 @@ import { TIMELINE_PAGE } from '../stores/matrix'
 import { scrolledTo } from '../test/intersection'
 import { FakeServer, ME, RECOVERY_KEY } from '../test/server'
 import { App } from './App'
+import badgeStyles from './Badge.module.css'
 import { sendSummary, text } from '../matrix'
 
 let server: FakeServer
@@ -77,6 +79,136 @@ async function expectFocus(id: string) {
   await new Promise(requestAnimationFrame)
   expect(document.activeElement?.id).toBe(id)
 }
+
+describe('Home bucket pills on mail', () => {
+  const alertTitle = 'Urgent: Needs your attention'
+  const noticeTitle = 'Important: Something to look at'
+
+  function showBadgedBuckets(firstSubject = 'First') {
+    const fake = server as unknown as {
+      homeBuckets: typeof server['homeBuckets']
+      conversations: typeof server['conversations']
+      changeWindows: typeof server['changeWindows']
+    }
+    let firstBucket: 'Urgent' | 'Important' | null = 'Urgent'
+    const buckets: ReturnType<typeof fake.homeBuckets> = [
+      { name: 'Urgent', badge: 'alert', query: 'is:mail is:starred', items: () => items(firstBucket === 'Urgent' ? [firstSubject] : []) },
+      { name: 'Important', badge: 'count', query: 'is:mail label:Projects', items: () => items(firstBucket === 'Important' ? [firstSubject, 'Second'] : ['Second']) },
+      { name: 'Unread', badge: 'dot', query: 'is:mail is:unread', items: () => items(['Third']) },
+    ]
+    function items(subjects: string[]) {
+      return fake.conversations(() => true, (entry) => subjects.some((subject) => subject === entry.subject))
+        .map((conversation) => ({ kind: 'mail' as const, conversation }))
+    }
+    vi.spyOn(fake, 'homeBuckets').mockReturnValue(buckets)
+    return {
+      moveFirst(to: 'Important' | null) {
+        firstBucket = to
+        fake.changeWindows()
+      },
+    }
+  }
+
+  it('names alert and count buckets before the unread count in the Inbox', async () => {
+    showBadgedBuckets('Urgent thread')
+    server.deliver('work', 'Urgent thread', ['INBOX'], 'urgent')
+    server.deliver('work', 'Urgent thread', ['INBOX', 'UNREAD'], 'urgent')
+    server.deliver('work', 'Unbucketed')
+
+    await start()
+    const first = within(await screen.findByRole('option', { name: /Urgent thread/ }))
+    const second = within(screen.getByRole('option', { name: /Second/ }))
+    const urgent = await first.findByTitle(alertTitle)
+    expect(urgent.textContent).toBe('Urgent')
+    expect(urgent.classList.contains(badgeStyles.alert)).toBe(true)
+    const important = await second.findByTitle(noticeTitle)
+    expect(important.textContent).toBe('Important')
+    expect(important.classList.contains(badgeStyles.notice)).toBe(true)
+    const unread = first.getByTitle('1 unread')
+    expect(urgent.parentElement).toBe(unread.parentElement)
+    expect(urgent.nextElementSibling).toBe(unread)
+
+    for (const subject of [/Third/, /Unbucketed/]) {
+      const row = within(screen.getByRole('option', { name: subject }))
+      expect(row.queryByTitle(alertTitle)).toBeNull()
+      expect(row.queryByTitle(noticeTitle)).toBeNull()
+      expect(row.queryByText('Unread')).toBeNull()
+    }
+  })
+
+  it('names the bucket in search results', async () => {
+    showBadgedBuckets()
+    await start('/search/first')
+    const first = within(await screen.findByRole('option', { name: /First/ }))
+    expect((await first.findByTitle(alertTitle)).textContent).toBe('Urgent')
+  })
+
+  it('omits the bucket pill on its Home row', async () => {
+    showBadgedBuckets()
+    await start('/')
+    const urgent = within(await screen.findByRole('group', { name: 'Urgent' }))
+    const first = within(await urgent.findByRole('option', { name: /First/ }))
+    expect(first.queryByTitle(alertTitle)).toBeNull()
+    expect(first.queryByText('Urgent')).toBeNull()
+  })
+
+  it('updates the pill as a conversation changes buckets while the Inbox is open', async () => {
+    const { moveFirst } = showBadgedBuckets()
+    await start()
+    const first = within(await screen.findByRole('option', { name: /First/ }))
+    expect((await first.findByTitle(alertTitle)).textContent).toBe('Urgent')
+
+    moveFirst('Important')
+    const important = await first.findByTitle(noticeTitle)
+    expect(important.textContent).toBe('Important')
+    expect(important.classList.contains(badgeStyles.notice)).toBe(true)
+    expect(first.queryByTitle(alertTitle)).toBeNull()
+
+    moveFirst(null)
+    await waitFor(() => expect(first.queryByTitle(noticeTitle)).toBeNull())
+    expect(first.queryByTitle(alertTitle)).toBeNull()
+    expect(screen.getByRole('option', { name: /First/ })).toBeTruthy()
+  })
+
+  it('names the bucket on a conversation ranked 21st in its window', async () => {
+    for (let i = 3; i < 21; i++) server.deliver('work', `Extra mail ${i}`)
+    const fake = server as unknown as { homeBuckets: typeof server['homeBuckets'] }
+    const inbox = fake.homeBuckets().find((bucket) => bucket.name === 'Inbox')!
+    vi.spyOn(fake, 'homeBuckets').mockReturnValue([{ ...inbox, name: 'Urgent', badge: 'alert' }])
+
+    await start()
+    const oldest = await screen.findByRole('option', { name: /Third/ })
+    expect(rows()[20]).toBe(oldest)
+    expect((await within(oldest).findByTitle(alertTitle)).textContent).toBe('Urgent')
+  })
+
+  it('subscribes to larger windows for alert and count buckets only', async () => {
+    showBadgedBuckets()
+    await start('/')
+    await screen.findByRole('group', { name: 'Unread' })
+    expect(server.requests).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'subscribe', of: 'items', query: 'is:mail is:starred', limit: BADGED_WINDOW }),
+      expect.objectContaining({ type: 'subscribe', of: 'items', query: 'is:mail label:Projects', limit: BADGED_WINDOW }),
+      expect.objectContaining({ type: 'subscribe', of: 'items', query: 'is:mail is:unread', limit: 20 }),
+    ]))
+  })
+
+  it.each([
+    { badge: 'alert', total: 21, more: true },
+    { badge: 'dot', total: 21, more: true },
+    { badge: 'alert', total: 20, more: false },
+  ] as const)('shows 20 Home rows with $total conversations in an $badge bucket', async ({ badge, total, more }) => {
+    for (let i = 3; i < total; i++) server.deliver('work', `Extra mail ${i}`)
+    const fake = server as unknown as { homeBuckets: typeof server['homeBuckets'] }
+    const inbox = fake.homeBuckets().find((bucket) => bucket.name === 'Inbox')!
+    vi.spyOn(fake, 'homeBuckets').mockReturnValue([{ ...inbox, badge }])
+
+    await start('/')
+    const bucket = within(await screen.findByRole('group', { name: 'Inbox' }))
+    expect(await bucket.findAllByRole('option')).toHaveLength(20)
+    expect(bucket.queryByRole('link', { name: /^Show all/ })?.textContent ?? null).toBe(more ? 'Show all 20+' : null)
+  })
+})
 
 describe('account menu', () => {
   /** Stubs the browser's requests, answered `status`, and where it goes. */

@@ -8,6 +8,7 @@ import type { Requester, Subscriber, Subscription, UnseenListener, WindowListene
 import { RequestError } from '../connection'
 import type {
   Attachment,
+  Badge,
   Unseen,
   Urgency,
   RoomPreview,
@@ -1188,7 +1189,7 @@ export class FakeServer implements Requester, Subscriber, Blobs {
       case 'list_home':
         return {
           type: 'home',
-          buckets: this.homeBuckets().map(({ name, query }) => ({ name, query })),
+          buckets: this.homeBuckets().map(({ name, query, badge }) => ({ name, query, badge: badge ?? null })),
           limit: 20,
           notifications: { limit: 100, idle_minutes: this.idleMinutes },
           notifying: (Object.keys(NOTIFYING) as Urgency[]).map((urgency) => ({ urgency, query: NOTIFYING[urgency] })),
@@ -2100,7 +2101,7 @@ export class FakeServer implements Requester, Subscriber, Blobs {
    * the query's words: a room by its name, else by its messages. */
   /** Its own buckets, not the language: rooms with unread messages and
    * open to-dos, then the Inboxes' mail. */
-  private homeBuckets(): { name: string; query: string; items: () => Item[] }[] {
+  private homeBuckets(): { name: string; query: string; badge?: Badge; items: () => Item[] }[] {
     return [
       {
         name: 'Now',

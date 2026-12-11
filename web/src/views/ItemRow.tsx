@@ -135,7 +135,9 @@ function roomParts(room: Room, hits: RoomHits | null, me: string): Parts {
     counts: (
       <>
         <Badge count={room.mentions} tone="alert" prefix="@" title="Mentioning you" />
-        <UnreadOf unread={room.unread} one={false} class={styles.badge} counted={ROOM_UNREAD_COUNTED} />
+        <span class={styles.badge}>
+          <UnreadOf unread={room.unread} one={false} counted={ROOM_UNREAD_COUNTED} />
+        </span>
       </>
     ),
     when: at === null ? '' : brief(at),
@@ -165,7 +167,9 @@ function said(event: RoomEvent, me: string): string {
 }
 
 /** Its senders and how many messages it has, its latest's subject and
- * snippet, and how many are unread at the end (SPEC §12.14). */
+ * snippet, and how many are unread at the end. Home alone uses these
+ * cells, under the bucket heading, so they omit the bucket pill that
+ * appears in other lists (SPEC §12.14). */
 export function ConversationCells(props: { conversation: Conversation }) {
   const { mail } = useServices()
   const { conversation } = props
@@ -188,7 +192,9 @@ export function ConversationCells(props: { conversation: Conversation }) {
           </span>{' '}
           — {latest.snippet}
         </span>
-        <UnreadOf unread={unread} one={members.length === 1} class={styles.badge} />
+        <span class={styles.badge}>
+          <UnreadOf unread={unread} one={members.length === 1} />
+        </span>
       </span>
       <time class={styles.when} dateTime={new Date(latest.received_at).toISOString()}>
         {brief(latest.received_at)}
@@ -197,11 +203,11 @@ export function ConversationCells(props: { conversation: Conversation }) {
   )
 }
 
-/** Of a conversation (or a room), how many of its messages are unread,
+/** The pill for how many messages of a conversation (or room) are unread,
  * at its row's end, apart from the count after its senders: unless it
  * has `one` message, whose being unread the row's bold says; counted
  * only so far, if `counted` (a room's). */
-export function UnreadOf(props: { unread: number; one: boolean; class: string; counted?: number }) {
+export function UnreadOf(props: { unread: number; one: boolean; counted?: number }) {
   if (props.unread === 0 || props.one) return null
   const title =
     props.unread === props.counted
@@ -209,11 +215,7 @@ export function UnreadOf(props: { unread: number; one: boolean; class: string; c
       : props.unread === 1
         ? '1 unread'
         : `${props.unread} unread`
-  return (
-    <span class={props.class}>
-      <Badge count={props.unread} tone="unread" title={title} counted={props.counted} />
-    </span>
-  )
+  return <Badge count={props.unread} tone="unread" title={title} counted={props.counted} />
 }
 
 /** A conversation's senders, as Gmail's rows name them: the one by name;

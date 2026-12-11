@@ -31,6 +31,7 @@ import {
 import { respond, type Response } from '../compose/reply'
 import { allMailPath, homeMailPath, inboxPath, mailPath, searchPath } from './App'
 import { HtmlBody, QuoteToggle } from './HtmlBody'
+import { Pill, TONE_TITLES } from './Badge'
 import { MenuButton } from './Menu'
 import { forwards, splitText } from './quote'
 import { linkify } from '../linkify'
@@ -689,7 +690,7 @@ function MessageList(props: {
   openOther: (row: OtherItemRow) => void
 }) {
   const { mail } = props
-  const { todos, matrix } = useServices()
+  const { home, todos, matrix } = useServices()
   const list = mail.list.value
   const focused = useRef<HTMLLIElement>(null)
   useEffect(() => {
@@ -743,6 +744,7 @@ function MessageList(props: {
           }
           const { conversation } = row
           const key = conversationKey(conversation)
+          const held = home.heldBy.value.get(key)
           const thread = threadOf(conversation)
           const { latest } = conversation
           const isFocused = key === mail.focus.value
@@ -796,7 +798,14 @@ function MessageList(props: {
                   <span class={styles.subject}>{latest.subject ?? '(no subject)'}</span>
                   <span class={styles.snippet}>{latest.snippet}</span>
                 </span>
-                <UnreadOf unread={unread} one={count === 1} class={styles.badge} />
+                <span class={styles.badge}>
+                  {held && (
+                    <Pill class={styles.bucketPill} tone={held.tone} title={`${held.bucket}: ${TONE_TITLES[held.tone]}`}>
+                      {held.bucket}
+                    </Pill>
+                  )}
+                  <UnreadOf unread={unread} one={count === 1} />
+                </span>
               </span>
               <span class={styles.clip}>
                 {conversation.has_attachments && (

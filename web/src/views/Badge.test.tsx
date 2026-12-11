@@ -1,6 +1,7 @@
 import { render } from '@testing-library/preact'
 import { describe, expect, it } from 'vitest'
-import { Badge } from './Badge'
+import { Badge, Pill } from './Badge'
+import styles from './Badge.module.css'
 
 describe('Badge', () => {
   it('counts whole, past 99, and shows nothing of none', () => {
@@ -17,4 +18,11 @@ describe('Badge', () => {
     rerender(<Badge count={999} tone="unread" title="Unread" counted={1000} />)
     expect(container.textContent).toBe((999).toLocaleString())
   })
+})
+
+it('shows a pill’s children in its tone with a title', () => {
+  const { getByTitle } = render(<Pill tone="notice" title="Something to look at">Important</Pill>)
+  const pill = getByTitle('Something to look at')
+  expect(pill.textContent).toBe('Important')
+  expect(pill.classList.contains(styles.notice)).toBe(true)
 })

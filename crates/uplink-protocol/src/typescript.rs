@@ -233,5 +233,9 @@ fn declarations() -> String {
         "\n/** How far a room's unread count counts: that many is at least as many. */\n\
          export const ROOM_UNREAD_COUNTED = {ROOM_UNREAD_COUNTED}\n"
     ));
+    out.push_str(&format!(
+        "\n/** How many items Home subscribes to for an alert or count bucket. */\n\
+         export const BADGED_WINDOW = {BADGED_WINDOW}\n"
+    ));
     out
 }

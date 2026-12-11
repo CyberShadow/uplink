@@ -5,10 +5,13 @@
 // and as the calendar changes.
 
 import { batch, computed, signal } from '@preact/signals'
+import { BADGED_WINDOW } from '../generated/protocol'
 import type {
+  Badge,
   Badges,
   CalendarEvent,
   HomeBucket,
+  Item,
   Listed,
   LogEntry,
   Notifications,
@@ -19,11 +22,23 @@ import type {
 import type { Requester, Subscriber } from '../connection'
 import { rowOf, type Row } from '../items'
 import { Loader, query } from './query'
-import { operand } from './mail'
+import { conversationKey, operand } from './mail'
 import { LiveWindow, UnseenWindow } from './window'
 
 export function bucketQuery(name: string): string {
   return `bucket:${operand(name)}`
+}
+
+/** The tone of a bucket's name on rows of mail elsewhere (SPEC §12.14),
+ * of a bucket badged `alert` or `count`, whose window is of
+ * `BADGED_WINDOW` so that they find it. */
+function toneOf(badge: Badge | null): 'alert' | 'notice' | null {
+  switch (badge) {
+    case 'alert': return 'alert'
+    case 'count': return 'notice'
+    case 'dot':
+    case null: return null
+  }
 }
 
 /** Told, of an urgency, what of its buckets was unseen (`null` before it
@@ -52,8 +67,33 @@ export interface Bucket {
 }
 
 export class HomeStore {
-  /** The buckets, once each is listed; `null` until then. */
-  readonly buckets = signal<Bucket[] | null>(null)
+  private readonly listings = signal<{ bucket: HomeBucket; items: Item[]; more: boolean }[] | null>(null)
+  /** The buckets, once each is listed, of each its first `limit`
+   * (the window of a badged one lists more). */
+  readonly buckets = computed<Bucket[] | null>(() => {
+    const listings = this.listings.value
+    if (listings === null) return null
+    const { limit } = this.configured.value!
+    return listings.map(({ bucket, items, more }) => ({
+      bucket,
+      rows: items.slice(0, limit).map((item) => rowOf(item, bucketQuery(bucket.name))),
+      more: more || items.length > limit,
+    }))
+  })
+  /** Of each conversation an `alert` or `count` bucket lists, that bucket,
+   * as rows of mail other than home's name it (SPEC §12.14). This covers
+   * the first `BADGED_WINDOW` of each. Buckets are exclusive. */
+  readonly heldBy = computed(() => {
+    const held = new Map<string, { bucket: string; tone: 'alert' | 'notice' }>()
+    for (const { bucket, items } of this.listings.value ?? []) {
+      const tone = toneOf(bucket.badge)
+      if (tone === null) continue
+      for (const item of items) {
+        if (item.kind === 'mail') held.set(conversationKey(item.conversation), { bucket: bucket.name, tone })
+      }
+    }
+    return held
+  })
   /** Of now through tomorrow, by start; `null` until loaded. */
   readonly agenda = signal<CalendarEvent[] | null>(null)
   /** The rows shown, of every bucket, in order. */
@@ -105,7 +145,10 @@ export class HomeStore {
     })
     this.windows.forEach(({ window }) => window.close())
     this.windows = configured.buckets.map((bucket) => {
-      const window = new LiveWindow(this.server, bucket.query, 'false', configured.limit, (error) => {
+      // As Items::pins in crates/uplink-server/src/items.rs keeps them
+      // listed, so that home shows at once.
+      const limit = toneOf(bucket.badge) === null ? configured.limit : BADGED_WINDOW
+      const window = new LiveWindow(this.server, bucket.query, 'false', limit, (error) => {
         this.error.value = error.message
       })
       window.listener = () => this.showBuckets()
@@ -170,9 +213,9 @@ export class HomeStore {
     if (this.windows.some(({ window }) => window.shown === null)) return
     const before = this.rows.value
     batch(() => {
-      this.buckets.value = this.windows.map(({ bucket, window }) => ({
+      this.listings.value = this.windows.map(({ bucket, window }) => ({
         bucket,
-        rows: window.listed().map(({ item }) => rowOf(item, bucketQuery(bucket.name))),
+        items: window.listed().map(({ item }) => item),
         more: window.shown!.more,
       }))
       this.keepFocus(before, this.rows.value)

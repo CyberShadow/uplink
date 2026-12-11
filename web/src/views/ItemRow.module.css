@@ -64,6 +64,11 @@
   display: flex;
 }
 
+/* Leave no gap when nothing is unread. */
+.badge:empty {
+  display: none;
+}
+
 .when {
   color: var(--muted);
   font-size: 0.875em;

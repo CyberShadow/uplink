@@ -26,7 +26,7 @@ use uplink_protocol::{
     todos::Todo,
     Badge, Badges, Changed, ErrorCode, Item, ItemKey, ItemKind, ItemPosition, Mark, Marks,
     Notifications, Notifying, Of, Place, ServerError, ServerResponse, TxLogId, UnknownNames,
-    Unseen, Urgency,
+    Unseen, Urgency, BADGED_WINDOW,
 };
 use uplink_query::{Kind, Query, Term};
 use uplink_realtime::{Attended, Key, Listing};
@@ -767,6 +767,7 @@ impl Items {
                 .map(|bucket| uplink_protocol::HomeBucket {
                     name: bucket.name,
                     query: bucket.text,
+                    badge: bucket.badge,
                 })
                 .collect(),
             limit: HOME_LIMIT,
@@ -776,7 +777,8 @@ impl Items {
     }
 
     /// The windows home subscribes to, as `home` says them, of as many as
-    /// it shows: kept listed, so that home shows at once (SPEC §12.13).
+    /// it shows, or of `BADGED_WINDOW` for an `alert` or `count` bucket.
+    /// Kept listed so that home shows at once (SPEC §12.13).
     pub fn pins(&self) -> Vec<(Key, u32)> {
         let home = self.home.load_full();
         let buckets = home.buckets(now());
@@ -784,11 +786,15 @@ impl Items {
         notifying(&buckets)
             .into_iter()
             .map(|notifying| (Of::Unseen, notifying.query, limit))
-            .chain(
-                buckets
-                    .into_iter()
-                    .map(|bucket| (Of::Items, bucket.text, HOME_LIMIT)),
-            )
+            .chain(buckets.into_iter().map(|bucket| {
+                // As the client subscribes in web/src/stores/home.ts, so
+                // that home shows at once.
+                let limit = match bucket.badge {
+                    Some(Badge::Alert | Badge::Count) => BADGED_WINDOW,
+                    Some(Badge::Dot) | None => HOME_LIMIT,
+                };
+                (Of::Items, bucket.text, limit)
+            }))
             .map(|(of, query, limit)| {
                 let key = Key {
                     of,
@@ -2401,6 +2407,7 @@ mod tests {
                 bucket("Now", "is:invite", Some(Badge::Alert)),
                 bucket("Rent", "rent", Some(Badge::Count)),
                 bucket("Else", "tag:nowhere OR is:todo", Some(Badge::Dot)),
+                bucket("Remaining invitations", "is:invite", None),
             ],
             NOTIFICATIONS,
         );
@@ -2427,8 +2434,22 @@ mod tests {
             notifying
                 .iter()
                 .map(|n| pinned(Of::Unseen, &n.query, notifications.limit))
-                .chain(buckets.iter().map(|b| pinned(Of::Items, &b.query, limit)))
+                .chain([
+                    pinned(Of::Items, &buckets[0].query, BADGED_WINDOW),
+                    pinned(Of::Items, &buckets[1].query, BADGED_WINDOW),
+                    pinned(Of::Items, &buckets[2].query, limit),
+                    pinned(Of::Items, &buckets[3].query, limit),
+                ])
                 .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            buckets.iter().map(|b| b.badge).collect::<Vec<_>>(),
+            [
+                Some(Badge::Alert),
+                Some(Badge::Count),
+                Some(Badge::Dot),
+                None
+            ]
         );
         let mut windows = vec![];
         for bucket in &buckets {
@@ -2454,6 +2475,7 @@ mod tests {
                 ("Now", vec!["Rent talk".to_owned()]),
                 ("Rent", vec!["Pay rent".to_owned()]),
                 ("Else", vec!["Buy milk".to_owned()]),
+                ("Remaining invitations", vec![]),
             ]
         );
         assert_eq!(notifications, NOTIFICATIONS);

@@ -298,7 +298,8 @@ next: ListPosition | null,
 scope: ListScope, } | { "type": "entries", as_of: TxLogId, entries: Array<Entry>, } | { "type": "conversation_count", count: number, } | { "type": "home", buckets: Array<HomeBucket>, 
 /**
  * How many items of each bucket home shows, of a window of as
- * many: the server keeps those listed (SPEC §5.7).
+ * many, or of [`BADGED_WINDOW`] for an `alert` or `count` bucket:
+ * the server keeps those listed (SPEC §5.7).
  */
 limit: number, notifications: Notifications, 
 /**
@@ -368,7 +369,13 @@ export type HomeBucket = { name: string,
  * ([`UnknownNames::False`]): its query, less what earlier buckets
  * list.
  */
-query: string, };
+query: string, 
+/**
+ * How it shows on the icon and in the nav (SPEC §12.14), and so
+ * on rows of mail elsewhere. An `alert` or `count` bucket has a
+ * [`BADGED_WINDOW`]-item window.
+ */
+badge: Badge | null, };
 
 /**
  * How a home bucket shows on the app's icon and in the nav (SPEC
@@ -1914,5 +1921,8 @@ export type CalendarChanged = { account: string, };
 /** How far a room's unread count counts: that many is at least as many. */
 export const ROOM_UNREAD_COUNTED = 1000
 
+/** How many items Home subscribes to for an alert or count bucket. */
+export const BADGED_WINDOW = 500
+
 /** Of these types: what `Hello` says the client speaks. */
-export const PROTOCOL_VERSION = "db4ac3700a14bf23"
+export const PROTOCOL_VERSION = "5e5347f9315d34bb"

@@ -4886,12 +4886,16 @@ each home shows (`limit`, 20), with
 `notifications` (§3.2, the windows' limit and the idle time, §12.16,
 §12.15) and `notifying` (of each urgency, its buckets' queries joined,
 §12.16), as they are configured together: each bucket's
-name, and its query less the items of every earlier bucket's
+name, badge, and query less the items of every earlier bucket's
 (`(q₃) -has:(q₁) -has:(q₂)`), so an item is in the first bucket that
 matches it: `-(q₁)` is of each message, and a room with an unread
 message that notifies and one that does not (a bridge bot's notices)
 would be in Unread and in Other too. The client
-subscribes to each (§5.7), a window of `limit`, with `unknown: false`:
+subscribes to each (§5.7), a window of `limit`, or of 500
+(`BADGED_WINDOW`, a page's most) for a bucket badged `alert` or `count`,
+so rows of mail elsewhere can name it (§12.14). The cap bounds what a
+botched import or alert rule costs the client. Rows past it lack the
+name. Each subscription uses `unknown: false`:
 unlike a search, a label or tag no kind has is false rather than an
 error, since the default buckets name Gmail's labels and Element's tags,
 which some accounts lack. A bucket's
@@ -4905,8 +4909,9 @@ room is in Urgent or Important. Otherwise it shows the latest message
 of the main timeline or a followed thread, as the unread count does.
 A message from a thread has the thread icon (`RoomPreview.thread_root`);
 found by its messages, how
-many, and the latest of them, as a search of particular messages has them); it shows 20 at most (the
-`limit`), its count saying `20+` when there are more, with a link "Show all"
+many, and the latest of them, as a search of particular messages has them).
+Home shows the first `limit` (20) either way, its count saying `20+`
+when the window lists more or the query matches more, with a link "Show all"
 to the `bucket:Name` search. Its heading links there too, however many
 it shows. Mail opens at `/search/bucket:Name/:entry?from=home` with the
 query URL-encoded, so `j`
@@ -4921,8 +4926,8 @@ read up to its latest event, `Room.latest`, or finishes a to-do), `s`
 stars mail or favourites a room, and `l` labels mail or tags a room.
 Rooms show what is unread, mentions, or an invitation; to-dos past due
 show it. The buckets, and the windows of the unseen that notify, are
-listings the server keeps (pinned, §5.7), and the client subscribes to
-them from the first connection, on show or not, so home shows at once,
+listings the server keeps (pinned, §5.7) at the sizes the client
+subscribes to. The client subscribes from the first connection, on show or not, so home shows at once,
 as it is, a tab loaded anew too; `HomeChanged` says they were configured
 anew (the server pins them anew), and they are subscribed to anew if
 they changed.
@@ -5004,7 +5009,17 @@ grey number. A row of mail, at home or in a list, has its messages'
 count after its senders, as Gmail's, and how many are unread at the end
 of its subject and snippet, apart (as Thunderbird's Total and Unread
 columns, and Telegram's chats' pills at their right): unless it is of
-one message, whose being unread its bold says. A room's row has, at the
+one message, whose being unread its bold says. A row of mail in a list
+outside home has, just before that count, the name of the `alert` or
+`count` bucket holding it, in a pill of its badge's tone (red or the
+accent colour), as the nav has a mark beside a label's grey count.
+A long name is shortened with an ellipsis, and the tooltip shows its
+full name. Only `alert` and `count` buckets are named. Buckets are
+exclusive, so a
+row names one at most. The client gets the name from home's windows, so
+a conversation past the first 500 items of its bucket has no bucket
+pill. Home's rows sit under their bucket heading and omit the pill.
+A room's row has, at the
 end of its preview, its mentions not yet caught up on (`@2`,
 red, `Room.mentions`: as Urgent has them), then how many are unread.
 

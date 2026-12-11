@@ -17,7 +17,7 @@ import { roomBoxPath, roomPath } from './Room'
 import { NotificationsItem } from './Notifications'
 import { awaitsUser, securityPath } from './Security'
 import styles from './Nav.module.css'
-import { Badge, type BadgeTone } from './Badge'
+import { Badge, TONE_TITLES, type BadgeTone } from './Badge'
 import { Icon, type IconName } from './Icon'
 import { RoomAvatar } from './RoomAvatar'
 import { RoomStarter } from './RoomStarter'
@@ -744,8 +744,8 @@ function MarkDot(props: { mark: Mark }) {
 /** A mark's count, after a place's own: red, else in the accent colour. */
 function MarkCount(props: { mark: Mark }) {
   const { alert, count } = props.mark
-  if (alert > 0) return <Badge count={alert} tone="alert" title="Needs your attention" />
-  return <Badge count={count} tone="notice" title="Something to look at" />
+  if (alert > 0) return <Badge count={alert} tone="alert" title={TONE_TITLES.alert} />
+  return <Badge count={count} tone="notice" title={TONE_TITLES.notice} />
 }
 
 /** The marks of the nav's places, as the server last said. */

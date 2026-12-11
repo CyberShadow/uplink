@@ -22,7 +22,7 @@ describe('Marked', () => {
 
   it('expands case-insensitive bucket names alongside other highlight terms', () => {
     expect(marks('Quarterly bills: rent due today', 'bucket:"quarterly bills" today', [
-      { name: 'Quarterly Bills', query: '(rent)' },
+      { name: 'Quarterly Bills', query: '(rent)', badge: null },
     ])).toEqual(['rent', 'today'])
   })
 })
