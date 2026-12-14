@@ -57,7 +57,10 @@ export function SearchBox() {
         key={JSON.stringify([url, traversal, value])}
         defaultValue={value}
         onFocus={(event) => {
+          // Only a fresh prefill starts with the caret at the end; the key above makes a new element for each.
           const input = event.currentTarget
+          if (input.dataset.focused) return
+          input.dataset.focused = 'true'
           const end = input.value.length
           input.setSelectionRange(end, end)
         }}
