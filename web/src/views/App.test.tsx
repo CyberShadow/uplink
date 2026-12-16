@@ -1926,7 +1926,9 @@ describe('rich editor', () => {
       expect(location.pathname).toBe(`/compose/${draft.id}`)
     })
 
-    it('lets Ctrl+K reach the switcher while Escape waits for a body save', async () => {
+    it.each([
+      'leave the switcher open', 'switch to To-dos', 'switch away and come back',
+    ])('can %s while Escape waits for a save', async (destination) => {
       const { body, user } = await openBody()
       const request = server.request.bind(server)
       let release!: () => void
@@ -1941,6 +1943,8 @@ describe('rich editor', () => {
         return request(op)
       })
       typeText(body, 'Keep the pending edit')
+      const [draft] = server.drafts.values()
+      const back = vi.spyOn(history, 'back')
       try {
         await user.keyboard('{Escape}')
         await sent
@@ -1948,12 +1952,30 @@ describe('rich editor', () => {
         await user.keyboard('{Control>}k{/Control}')
         expect(screen.queryByRole('dialog', { name: 'Edit link' })).toBeNull()
         expect(await screen.findByRole('listbox', { name: 'Views' })).toBeTruthy()
+        if (destination !== 'leave the switcher open') {
+          await user.keyboard('to-dos{Enter}')
+          await screen.findByRole('region', { name: 'To-dos' })
+          expect(location.pathname).toBe('/todos')
+          if (destination === 'switch away and come back') {
+            await backInHistory()
+            await screen.findByRole('form', { name: 'Compose' })
+            back.mockClear()
+          }
+        }
       } finally {
-        release()
+        await act(async () => {
+          release()
+          await client.drafts.session(draft.id).flush()
+        })
       }
-      await waitFor(() => expect(screen.queryByRole('form', { name: 'Compose' })).toBeNull())
       await savedBody('<p>Keep the pending edit</p>')
-      expect(screen.getByRole('listbox', { name: 'Views' })).toBeTruthy()
+      if (destination === 'leave the switcher open') {
+        await waitFor(() => expect(screen.queryByRole('form', { name: 'Compose' })).toBeNull())
+        expect(screen.getByRole('listbox', { name: 'Views' })).toBeTruthy()
+      } else {
+        expect(back).not.toHaveBeenCalled()
+        expect(location.pathname).toBe(destination === 'switch to To-dos' ? '/todos' : `/compose/${draft.id}`)
+      }
     })
 
     it('lets Ctrl+K open the switcher after Escape cannot save the draft', async () => {

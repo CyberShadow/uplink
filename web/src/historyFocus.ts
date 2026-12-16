@@ -16,14 +16,14 @@ import { rest, resting } from './rest'
 /** The focus in each entry's view, or `null` where it rests. */
 const focused = new Map<string, string | null>()
 
-function entry(): string | undefined {
+export function currentHistoryEntry(): string | undefined {
   const key = (history.state as { focusKey?: string } | null)?.focusKey
   return key?.startsWith(`${performance.timeOrigin}:`) ? key : undefined
 }
 
 /** Read while rendering, before the shell stamps the entry. */
 export function firstShown(): boolean {
-  return entry() === undefined
+  return currentHistoryEntry() === undefined
 }
 
 function focusId(element: EventTarget | null): string | null {
@@ -31,7 +31,7 @@ function focusId(element: EventTarget | null): string | null {
 }
 
 const record = (element: EventTarget | null) => {
-  const key = entry()
+  const key = currentHistoryEntry()
   if (key !== undefined) focused.set(key, focusId(element))
 }
 
@@ -70,7 +70,7 @@ window.addEventListener('popstate', () => {
     else history.pushState(null, '', url)
     owed = undefined
   } else {
-    const key = entry()
+    const key = currentHistoryEntry()
     owed = key === undefined ? undefined : {
       key,
       focus: back?.focus === 'kept' ? focusId(document.activeElement) : had(key),
@@ -102,7 +102,7 @@ function stamp() {
 
 /** The target a newly mounted view can position itself at on return. */
 export function arrivingFocus(): string | null {
-  return owed && owed.key === entry() ? owed.focus : null
+  return owed && owed.key === currentHistoryEntry() ? owed.focus : null
 }
 
 /** Changes when history reaches an entry whose URL is already shown. */
@@ -129,7 +129,7 @@ export function useEntryFocus(view: RefObject<HTMLElement>) {
     }
   }, [view])
   useLayoutEffect(() => {
-    const key = entry()
+    const key = currentHistoryEntry()
     // An effect replay for the current entry has no new arrival.
     if (key !== undefined && key === shown?.key && owed === undefined) return
     // A programmatic route may commit before Back reaches its entry.

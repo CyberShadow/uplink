@@ -13,6 +13,7 @@ import contentStyles from '../editor/content.module.css'
 import * as commands from '../editor/commands'
 import { createEmailEditor } from '../editor/extensions'
 import { Toolbar, type ToolbarHandle } from '../editor/Toolbar'
+import { currentHistoryEntry } from '../historyFocus'
 import type { ComposeSession } from '../stores/drafts'
 import { defaultAddress, identityOf } from '../identities'
 import { keepFocus, useKeymap, useKeymapHandler } from '../keymap'
@@ -22,13 +23,31 @@ import { useTitle } from '../title'
 
 export default function Compose(props: { draft?: string }) {
   const { drafts } = useServices()
+  const { route } = useLocation()
+  const routeOwner = useRef<object>()
+  useLayoutEffect(() => {
+    routeOwner.current = {}
+    return () => { routeOwner.current = undefined }
+  }, [props.draft])
+
+  const leaveCurrentEntry = () => {
+    const owner = routeOwner.current
+    const href = location.href
+    const entry = currentHistoryEntry()
+    return () => {
+      if (routeOwner.current !== owner || location.href !== href || currentHistoryEntry() !== entry) return
+      if (history.length > 1) history.back()
+      else route('/')
+    }
+  }
+
   const loaded = drafts.drafts.value
   const draft = loaded?.get(props.draft!)
   const session = draft && drafts.session(draft.id)
   useTitle(...(session ? [session.content.value.subject || '(no subject)', 'Draft'] : []))
   if (!loaded) return <p class={styles.placeholder}>Loading…</p>
   if (!draft) return <p class={styles.placeholder}>This draft was sent or discarded.</p>
-  return <ComposeForm key={draft.id} session={session!} draft={draft} />
+  return <ComposeForm key={draft.id} session={session!} draft={draft} leaveCurrentEntry={leaveCurrentEntry} />
 }
 
 const ADDRESS_FIELDS: [DraftField, string][] = [
@@ -37,10 +56,9 @@ const ADDRESS_FIELDS: [DraftField, string][] = [
   ['bcc', 'Bcc'],
 ]
 
-function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
-  const { session, draft } = props
+function ComposeForm(props: { session: ComposeSession; draft: Draft; leaveCurrentEntry: () => () => void }) {
+  const { session, draft, leaveCurrentEntry } = props
   const { drafts, mail } = useServices()
-  const { route } = useLocation()
   const form = useRef<HTMLFormElement>(null)
   const inputs = useRef(new Map<DraftField, HTMLInputElement>())
   const editor = useRef<Editor | null>(null)
@@ -66,13 +84,10 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
     }
   }
 
-  const leave = () => {
-    if (history.length > 1) history.back()
-    else route('/')
-  }
   const close = async () => {
     if (closing.current) return
     closing.current = true
+    const leave = leaveCurrentEntry()
     const focusedBody = editor.current?.view.hasFocus()
     if (focusedBody) form.current!.focus()
     try {
@@ -85,10 +100,12 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
   }
   const send = async () => {
     if (uploading > 0 || switching) return
+    const leave = leaveCurrentEntry()
     if (!(await session.flush()) || session.state.value === 'gone') return
     if (await drafts.send(draft.id)) leave()
   }
   const discard = async () => {
+    const leave = leaveCurrentEntry()
     if (await drafts.discard(draft.id)) leave()
   }
   const toggleDraftFormat = async () => {
