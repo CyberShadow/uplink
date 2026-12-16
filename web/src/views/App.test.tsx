@@ -1521,6 +1521,8 @@ describe('mail', () => {
     expect(within(here).getByText('Archive')).toBeTruthy()
     expect(within(here).queryByText('Today (in the calendar)')).toBeNull()
     expect(within(within(help).getByRole('region', { name: 'Elsewhere' })).getByText('Today (in the calendar)')).toBeTruthy()
+    const formatShortcut = within(help).getByRole('row', { name: /Switch between plain text and HTML/ })
+    expect(within(formatShortcut).getByText('Ctrl+Shift+0')).toBeTruthy()
     // Focused, it scrolls by keys; they reach nothing behind it, and ?
     // again closes it.
     expect(document.activeElement).toBe(help)
@@ -1864,6 +1866,20 @@ describe('compose', () => {
     body.focus()
     await user.keyboard('My note')
     expect(body.value).toBe('My note')
+  })
+
+  it('keeps HTML format when Ctrl+Shift+7 is pressed in the compose body', async () => {
+    const user = await start()
+    await user.keyboard('c')
+    await screen.findByRole('button', { name: 'Switch to plain text' })
+    const body = screen.getByLabelText('Body').querySelector<HTMLElement>('.ProseMirror')!
+    body.focus()
+    expect(document.activeElement).toBe(body)
+
+    await user.keyboard('{Control>}{Shift>}[Digit7]{/Shift}{/Control}')
+
+    expect(server.requests.filter((r) => r.type === 'set_draft_format')).toEqual([])
+    expect(screen.getByRole('button', { name: 'Switch to plain text' })).toBeTruthy()
   })
 
   it('locks the body during both directions of a format conversion', async () => {

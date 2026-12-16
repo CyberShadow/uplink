@@ -2408,8 +2408,8 @@ IMAP's per-folder copies, and a REST fake is practical to test against
   the accent colour and end before any text typed immediately after them.
   Plain drafts use a monospace textarea and store the text as typed. The account's
   `compose_format` sets the format of new messages and defaults to `html`.
-- **Switching format**: use the compose button or `Ctrl+Shift+7`
-  (`Cmd+Shift+7` on macOS), including from within the body editor. The
+- **Switching format**: use the compose button or `Ctrl+Shift+0`
+  (`Cmd+Shift+0` on macOS), including from within the body editor. The
   server converts HTML using the same
   sanitized text as outbound MIME. Switching to HTML escapes text into
   paragraphs with line breaks as `<br>`, preserves spaces and expands
@@ -4273,8 +4273,9 @@ Gmail's scheme. The notable choices we ARE picking:
 The notable choices we are NOT picking:
 
 Implemented: `j k o Enter u x *a *n e s l Shift+i Shift+u gi gs gt gd /
-?` (M4), `c r a f` (M6), and in compose `Ctrl+Enter` send and `Esc` close
-(the draft stays; these work from within its fields). They work with
+?` (M4), `c r a f` (M6), and in compose `Ctrl+Enter` send, `Esc` close
+(the draft stays), and `Ctrl+Shift+0` switch between plain text and HTML.
+These compose shortcuts work from within its fields. Shortcuts work with
 the focus in a mail's frame too (on a link clicked), which has no scripts
 to pass its keys on: the app listens on the frame's window, of its
 origin, and Escape leaves the frame. `gd` goes to

@@ -682,7 +682,7 @@ def tabs(page):
     original_html = "<p>Typed in the other tab, and more</p>"
     expect(rich.locator(":scope > p")).to_have_text("Typed in the other tab, and more")
     assert rich.inner_html() == original_html
-    rich.press("Control+Shift+7")
+    rich.press("Control+Shift+0")
     plain_body = page.get_by_role("textbox", name="Body")
     other_plain_body = other.get_by_role("textbox", name="Body")
     for box in [plain_body, other_plain_body]:
@@ -690,13 +690,13 @@ def tabs(page):
 
     expect(other_subject).to_be_focused()
 
-    # Undo the shortcut's conversion. TipTap must not have made a list.
+    # Undo the shortcut's conversion and check that it restores the original HTML.
     page.get_by_role("status").get_by_role("button", name="Undo").click()
     for restored in [rich, other_body.locator(".ProseMirror")]:
         expect(restored.locator(":scope > p")).to_have_text("Typed in the other tab, and more")
         assert restored.inner_html() == original_html
 
-    other_body.locator(".ProseMirror").press("Meta+Shift+7")
+    other_body.locator(".ProseMirror").press("Meta+Shift+0")
     expect(plain_body).to_have_value(re.compile(r"^Typed in the other tab, and more\s*$"))
 
     literal = "  Typed in the other tab,    and more\n\t<b>literal</b> & text  "
@@ -705,7 +705,7 @@ def tabs(page):
     expect(other.get_by_text("Saved")).to_be_visible()
 
     other_plain_body.focus()
-    page.get_by_role("button", name="Switch to HTML").click()
+    plain_body.press("Control+Shift+0")
     for p in [page, other]:
         expect(p.get_by_label("Body").locator(".ProseMirror")).to_contain_text("<b>literal</b> & text")
 
@@ -717,8 +717,9 @@ def tabs(page):
         expect(box).to_have_value(literal)
     # Reconvert, then edit through TipTap and check the reserialized
     # HTML in the other tab. Its text must keep the original spacing.
-    page.get_by_role("button", name="Switch to HTML").click()
+    other_plain_body.press("Meta+Shift+0")
     rich = page.get_by_label("Body").locator(".ProseMirror")
+    expect(rich).to_contain_text("<b>literal</b> & text")
     rich.press("Control+End")
     page.keyboard.type("!")
     rendered = other.get_by_label("Body").locator(".ProseMirror")

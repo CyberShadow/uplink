@@ -210,7 +210,7 @@ export const KEYMAP: Binding[] = [
   { action: 'info', keys: ['m'], label: 'm', help: "The room's info and members, beside it; again, closes them (in a room)" },
   { action: 'replyAll', keys: ['a'], label: 'a', help: 'Reply all' },
   { action: 'forward', keys: ['f'], label: 'f', help: 'Forward' },
-  { action: 'toggleDraftFormat', keys: ['$mod+Shift+Digit7'], label: `${MOD}+Shift+7`, help: 'Switch between plain text and HTML (also while editing the body)' },
+  { action: 'toggleDraftFormat', keys: ['$mod+Shift+Digit0'], label: `${MOD}+Shift+0`, help: 'Switch between plain text and HTML (also while editing the body)' },
   { action: 'send', keys: ['$mod+Enter'], label: `${MOD}+Enter`, help: 'Send (in compose; in an event: save it)' },
   { action: 'close', keys: ['Escape'], label: 'Esc', help: 'Close compose (the draft is kept), or an event unsaved' },
   {
