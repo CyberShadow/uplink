@@ -1,0 +1,4 @@
+.content :global(.ProseMirror) a {
+  color: var(--accent);
+  text-decoration: underline;
+}

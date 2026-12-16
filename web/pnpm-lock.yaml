@@ -14,6 +14,9 @@ importers:
       '@tiptap/core':
         specifier: ^3.33.0
         version: 3.33.0(@tiptap/pm@3.33.0)
+      '@tiptap/extension-link':
+        specifier: ^3.33.0
+        version: 3.33.0(@tiptap/core@3.33.0(@tiptap/pm@3.33.0))(@tiptap/pm@3.33.0)
       '@tiptap/pm':
         specifier: ^3.33.0
         version: 3.33.0

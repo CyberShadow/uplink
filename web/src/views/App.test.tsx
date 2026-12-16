@@ -1,10 +1,14 @@
+// @ts-expect-error The web tsconfig omits Node types. Vitest runs this file in Node.
+import { readFileSync } from 'node:fs'
 import { signal } from '@preact/signals'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/preact'
 import userEvent from '@testing-library/user-event'
+import type { Editor } from '@tiptap/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BADGED_WINDOW } from '../generated/protocol'
 import type { Badges, Entry, Marks, MemberState, RoomEvent, Unseen } from '../generated/protocol'
 import DEFAULT_SOUND from '../assets/notification.wav'
+import contentStyles from '../editor/content.module.css'
 import { Client } from '../stores/client'
 import { conversationKey, PAGE } from '../stores/mail'
 import { TIMELINE_PAGE } from '../stores/matrix'
@@ -1614,6 +1618,161 @@ describe('Microsoft 365', () => {
     await screen.findByText('No messages.')
     expect(server.labelsOf(memo.id)).toContain(server.labelId('office', 'Inbox/Projects'))
     expect(server.labelsOf(memo.id)).not.toContain(server.labelId('office', 'INBOX'))
+  })
+})
+
+describe('rich editor links', () => {
+  const url = 'https://example.org/path'
+  const linkedText = `<p>Read <a href="${url}">documentation</a></p>`
+
+  beforeEach(() => {
+    vi.stubGlobal('scrollTo', () => {})
+    // ProseMirror scrolls the caret into view after paste. jsdom has no layout.
+    Object.defineProperties(Range.prototype, {
+      getClientRects: { configurable: true, value: () => [] },
+      getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+    })
+  })
+
+  afterEach(() => {
+    Reflect.deleteProperty(Range.prototype, 'getClientRects')
+    Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect')
+    vi.unstubAllGlobals()
+  })
+
+  async function openBody() {
+    const user = await start()
+    await user.keyboard('c')
+    await screen.findByRole('button', { name: 'Switch to plain text' })
+    const body = screen.getByLabelText('Body').querySelector<HTMLElement>('.ProseMirror')!
+    body.focus()
+    return body
+  }
+
+  function paste(body: HTMLElement, plain: string, html = '') {
+    // jsdom has no native clipboard payload. Dispatch the browser event with both MIME types.
+    fireEvent.paste(body, {
+      clipboardData: {
+        types: html ? ['text/plain', 'text/html'] : ['text/plain'],
+        getData: (type: string) => ({ 'text/plain': plain, 'text/html': html })[type] ?? '',
+      },
+    })
+  }
+
+  function typeText(body: HTMLElement, input: string) {
+    // jsdom does not perform native contenteditable text input.
+    const { editor } = body as HTMLElement & { editor: Editor }
+    const view = editor.view
+    const { from, to } = view.state.selection
+    const insert = () => view.state.tr.insertText(input, from, to)
+    if (!view.someProp('handleTextInput', (handle) => handle(view, from, to, input, insert))) {
+      view.dispatch(insert())
+    }
+  }
+
+  async function savedBody(html: string) {
+    const [draft] = server.drafts.values()
+    await waitFor(() => expect(server.drafts.get(draft.id)!.content.body).toBe(html))
+  }
+
+  it('visually distinguishes a pasted HTML link that is saved in the draft', async () => {
+    const body = await openBody()
+    paste(body, 'Read documentation', linkedText)
+    const link = within(body).getByRole('link', { name: 'documentation' })
+    expect(link.getAttribute('href')).toBe(url)
+    await savedBody(body.innerHTML)
+
+    // Vitest skips stylesheet processing. Apply the production CSS with the
+    // same local class name that Vite provides to the components in this test.
+    const stylesheet = document.createElement('style')
+    stylesheet.textContent = readFileSync('src/styles.css', 'utf8')
+      .replace("@import './theme.css';", () => readFileSync('src/theme.css', 'utf8'))
+      + readFileSync('src/editor/content.module.css', 'utf8')
+        .replace('.content', `.${contentStyles.content}`)
+        .replace(/:global\(([^)]+)\)/g, '$1')
+    document.head.append(stylesheet)
+    try {
+      link.parentElement!.style.color = 'rgb(20, 30, 40)'
+      const linkStyle = getComputedStyle(link)
+      expect(linkStyle.textDecoration).toBe('underline')
+      expect(linkStyle.color).toBeTruthy()
+      expect(linkStyle.color).not.toBe(getComputedStyle(link.parentElement!).color)
+    } finally {
+      stylesheet.remove()
+    }
+  })
+
+  it('links only the URL when plain clipboard text is pasted at a caret', async () => {
+    const body = await openBody()
+    paste(body, 'Existing line: ')
+    paste(body, url)
+    expect(body.textContent).toBe(`Existing line: ${url}`)
+    const link = within(body).getByRole('link')
+    expect(link.textContent).toBe(url)
+    expect(link.getAttribute('href')).toBe(url)
+    await savedBody(body.innerHTML)
+  })
+
+  it('uses the selected text as the label for a pasted URL', async () => {
+    const body = await openBody()
+    paste(body, 'Existing line')
+    const selection = document.getSelection()!
+    const line = body.firstElementChild!.firstChild!
+    selection.setBaseAndExtent(line, 0, line, line.textContent!.length)
+    fireEvent(document, new Event('selectionchange'))
+
+    paste(body, url)
+    // Pasting over a selection deliberately preserves the selected label.
+    const link = within(body).getByRole('link', { name: 'Existing line' })
+    expect(body.textContent).toBe('Existing line')
+    expect(link.getAttribute('href')).toBe(url)
+    await savedBody(body.innerHTML)
+  })
+
+  it.each(['X', ' some text'])('keeps text input %j outside the preceding link', async (suffix) => {
+    const body = await openBody()
+    paste(body, url, `<p><a href="${url}">${url}</a></p>`)
+    const link = within(body).getByRole('link', { name: url })
+    document.getSelection()!.collapse(link.firstChild!, url.length)
+    fireEvent(document, new Event('selectionchange'))
+
+    typeText(body, suffix)
+
+    const updatedLink = within(body).getByRole('link', { name: url })
+    expect(updatedLink.getAttribute('href')).toBe(url)
+    expect(updatedLink.nextSibling).toBeInstanceOf(Text)
+    expect(updatedLink.nextSibling!.textContent).toBe(suffix)
+    expect(body.textContent).toBe(url + suffix)
+  })
+
+  it('autolinks a typed URL followed by a space', async () => {
+    const body = await openBody()
+    typeText(body, url)
+    expect(within(body).queryByRole('link')).toBeNull()
+    typeText(body, ' ')
+    const link = within(body).getByRole('link', { name: url })
+    expect(link.getAttribute('href')).toBe(url)
+    expect(body.textContent).toBe(url + ' ')
+  })
+
+  it('saves a pasted HTML link in an event description', async () => {
+    server.addM365Account('office', [])
+    const user = await start()
+    await user.click(screen.getByRole('link', { name: 'Calendar' }))
+    await screen.findByRole('region', { name: 'Calendar' })
+    await user.keyboard('c')
+    const form = await screen.findByRole('form', { name: 'New event' })
+    await user.type(within(form).getByRole('textbox', { name: 'Subject' }), 'Planning')
+    const body = within(form).getByLabelText('Description').querySelector<HTMLElement>('.ProseMirror')!
+    body.focus()
+    paste(body, 'Read documentation', linkedText)
+    const link = within(body).getByRole('link', { name: 'documentation' })
+    expect(link.getAttribute('href')).toBe(url)
+    const html = body.innerHTML
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(server.eventRequests).toEqual([
+      expect.objectContaining({ type: 'create_event', fields: expect.objectContaining({ body: html }) }),
+    ]))
   })
 })
 

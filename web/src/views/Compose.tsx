@@ -1,7 +1,7 @@
 // The compose window (SPEC §8.5): address fields, subject, and an HTML or
 // plain-text editor for the body. TipTap's core is framework-agnostic, so
-// it is used directly (SPEC §15.1). Loaded
-// lazily: it is most of the bundle.
+// it is used directly with the shared editor link extension and styles
+// (SPEC §15.1). TipTap loads lazily.
 
 import { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
@@ -10,6 +10,8 @@ import { useLocation } from 'preact-iso'
 import type { Draft, DraftField } from '../generated/protocol'
 import { diff, movePosition } from '../compose/splice'
 import { useServices } from '../context'
+import contentStyles from '../editor/content.module.css'
+import { Link } from '../editor/link'
 import type { ComposeSession } from '../stores/drafts'
 import { defaultAddress, identityOf } from '../identities'
 import { keepFocus, useKeymap } from '../keymap'
@@ -105,7 +107,7 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
     } else {
       editor.current = new Editor({
         element: html,
-        extensions: [StarterKit],
+        extensions: [StarterKit.configure({ link: false }), Link],
         content: session.content.peek().body,
         onUpdate: ({ editor }) => session.set('body', editor.getHTML()),
       })
@@ -212,7 +214,7 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
         readOnly={switching}
         onInput={(event) => session.set('body', event.currentTarget.value)}
       />
-      <div class={styles.body} ref={htmlBody} aria-label={plain ? undefined : 'Body'} />
+      <div class={`${styles.body} ${contentStyles.content}`} ref={htmlBody} aria-label={plain ? undefined : 'Body'} />
       {draft.attachments.length > 0 && (
         <ul class={styles.attachments} aria-label="Attachments">
           {draft.attachments.map((a) => (

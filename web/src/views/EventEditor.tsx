@@ -1,7 +1,7 @@
 // The form that creates or edits an event of the user's own (SPEC §10.4):
 // as Outlook's, its subject, attendees, times, how it recurs, and a TipTap
-// editor for its description, as Compose has. Loaded lazily, as Compose
-// is: TipTap is most of the bundle.
+// editor for its description. It shares Compose’s editor link extension
+// and styles. TipTap loads lazily.
 
 import { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
@@ -19,6 +19,8 @@ import type {
   Weekday,
 } from '../generated/protocol'
 import { useServices } from '../context'
+import contentStyles from '../editor/content.module.css'
+import { Link } from '../editor/link'
 import { date as dateString } from '../format'
 import { keepFocus, useKeymap } from '../keymap'
 import { useTitle } from '../title'
@@ -238,7 +240,7 @@ function EventForm(props: { back: Back; initial: Initial | null; series: boolean
   useLayoutEffect(() => {
     const instance = new Editor({
       element: body.current!,
-      extensions: [StarterKit],
+      extensions: [StarterKit.configure({ link: false }), Link],
       content: startBody,
       onUpdate: ({ editor }) => {
         setBodyEdited(true)
@@ -486,7 +488,7 @@ function EventForm(props: { back: Back; initial: Initial | null; series: boolean
           </select>
         </label>
       </div>
-      <div class={styles.body} ref={body} aria-label="Description" />
+      <div class={`${styles.body} ${contentStyles.content}`} ref={body} aria-label="Description" />
       <div class={styles.actions}>
         <button type="submit" disabled={invalid !== null || saving || account === undefined}>
           {initial || fields.required + fields.optional === '' ? 'Save' : 'Send'}

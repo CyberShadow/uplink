@@ -2404,8 +2404,9 @@ IMAP's per-folder copies, and a REST fake is practical to test against
 
 ### 8.5 Compose
 
-- **Body**: TipTap (StarterKit) edits HTML drafts. Plain drafts use a
-  monospace textarea and store the text as typed. The account's
+- **Body**: TipTap (StarterKit) edits HTML drafts. Links appear underlined in
+  the accent colour and end before any text typed immediately after them.
+  Plain drafts use a monospace textarea and store the text as typed. The account's
   `compose_format` sets the format of new messages and defaults to `html`.
 - **Switching format**: use the compose button or `Ctrl+Shift+7`
   (`Cmd+Shift+7` on macOS), including from within the body editor. The
