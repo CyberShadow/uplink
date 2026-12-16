@@ -9,6 +9,7 @@ import { BADGED_WINDOW } from '../generated/protocol'
 import type { Badges, Entry, Marks, MemberState, RoomEvent, Unseen } from '../generated/protocol'
 import DEFAULT_SOUND from '../assets/notification.wav'
 import contentStyles from '../editor/content.module.css'
+import { resting } from '../rest'
 import { Client } from '../stores/client'
 import { conversationKey, PAGE } from '../stores/mail'
 import { TIMELINE_PAGE } from '../stores/matrix'
@@ -1623,24 +1624,16 @@ describe('Microsoft 365', () => {
   })
 })
 
-describe('rich editor links', () => {
+const formatting = () => within(screen.getByRole('toolbar', { name: 'Message formatting' }))
+
+function selectEditorText(text: Node, from: number, to = from) {
+  document.getSelection()!.setBaseAndExtent(text, from, text, to)
+  fireEvent(document, new Event('selectionchange'))
+}
+
+describe('rich editor', () => {
   const url = 'https://example.org/path'
   const linkedText = `<p>Read <a href="${url}">documentation</a></p>`
-
-  beforeEach(() => {
-    vi.stubGlobal('scrollTo', () => {})
-    // ProseMirror scrolls the caret into view after paste. jsdom has no layout.
-    Object.defineProperties(Range.prototype, {
-      getClientRects: { configurable: true, value: () => [] },
-      getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
-    })
-  })
-
-  afterEach(() => {
-    Reflect.deleteProperty(Range.prototype, 'getClientRects')
-    Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect')
-    vi.unstubAllGlobals()
-  })
 
   async function openBody() {
     const user = await start()
@@ -1648,7 +1641,7 @@ describe('rich editor links', () => {
     await screen.findByRole('button', { name: 'Switch to plain text' })
     const body = screen.getByLabelText('Body').querySelector<HTMLElement>('.ProseMirror')!
     body.focus()
-    return body
+    return { body, user }
   }
 
   function paste(body: HTMLElement, plain: string, html = '') {
@@ -1678,7 +1671,7 @@ describe('rich editor links', () => {
   }
 
   it('visually distinguishes a pasted HTML link that is saved in the draft', async () => {
-    const body = await openBody()
+    const { body } = await openBody()
     paste(body, 'Read documentation', linkedText)
     const link = within(body).getByRole('link', { name: 'documentation' })
     expect(link.getAttribute('href')).toBe(url)
@@ -1705,7 +1698,7 @@ describe('rich editor links', () => {
   })
 
   it('links only the URL when plain clipboard text is pasted at a caret', async () => {
-    const body = await openBody()
+    const { body } = await openBody()
     paste(body, 'Existing line: ')
     paste(body, url)
     expect(body.textContent).toBe(`Existing line: ${url}`)
@@ -1716,7 +1709,7 @@ describe('rich editor links', () => {
   })
 
   it('uses the selected text as the label for a pasted URL', async () => {
-    const body = await openBody()
+    const { body } = await openBody()
     paste(body, 'Existing line')
     const selection = document.getSelection()!
     const line = body.firstElementChild!.firstChild!
@@ -1732,7 +1725,7 @@ describe('rich editor links', () => {
   })
 
   it.each(['X', ' some text'])('keeps text input %j outside the preceding link', async (suffix) => {
-    const body = await openBody()
+    const { body } = await openBody()
     paste(body, url, `<p><a href="${url}">${url}</a></p>`)
     const link = within(body).getByRole('link', { name: url })
     document.getSelection()!.collapse(link.firstChild!, url.length)
@@ -1748,13 +1741,510 @@ describe('rich editor links', () => {
   })
 
   it('autolinks a typed URL followed by a space', async () => {
-    const body = await openBody()
+    const { body } = await openBody()
     typeText(body, url)
     expect(within(body).queryByRole('link')).toBeNull()
     typeText(body, ' ')
     const link = within(body).getByRole('link', { name: url })
     expect(link.getAttribute('href')).toBe(url)
     expect(body.textContent).toBe(url + ' ')
+  })
+
+  describe('compose formatting', () => {
+    it.each([
+      [/^Bold /, 'strong', 'b'],
+      [/^Italic /, 'em', 'i'],
+      [/^Underline /, 'u', 'u'],
+      [/^Strikethrough /, 's', '{Shift>}X{/Shift}'],
+      [/^Bulleted list /, 'ul', '{Shift>}[Digit8]{/Shift}'],
+      [/^Numbered list /, 'ol', '{Shift>}[Digit7]{/Shift}'],
+      [/^Quote /, 'blockquote', '{Shift>}[Digit9]{/Shift}'],
+    ] as const)('toggles %s by button and shortcut and reports caret state', async (name, tag, key) => {
+      const { body, user } = await openBody()
+      paste(body, 'Format me\nStay plain')
+      const firstText = () => body.querySelector('p')!.firstChild!
+      selectEditorText(firstText(), 0, 'Format me'.length)
+      const button = formatting().getByRole('button', { name })
+      expect(button.getAttribute('aria-pressed')).toBe('false')
+      await user.click(button)
+      expect(body.querySelector(tag)?.textContent).toBe('Format me')
+      await savedBody(body.innerHTML)
+      const formatted = body.innerHTML
+
+      selectEditorText(body.lastElementChild!.firstChild!, 1)
+      await waitFor(() => expect(button.getAttribute('aria-pressed')).toBe('false'))
+      const selected = body.querySelector(tag)!
+      const formattedText = (selected.querySelector('p') ?? selected).firstChild!
+      selectEditorText(formattedText, 1)
+      await waitFor(() => expect(button.getAttribute('aria-pressed')).toBe('true'))
+
+      selectEditorText(formattedText, 0, 'Format me'.length)
+      await user.click(button)
+      expect(body.querySelector(tag)).toBeNull()
+      await savedBody(body.innerHTML)
+
+      selectEditorText(firstText(), 0, 'Format me'.length)
+      const { editor } = body as HTMLElement & { editor: Editor }
+      const handleKeyDown = vi.spyOn(editor.view.props, 'handleKeyDown')
+      await user.keyboard(`{Control>}${key}{/Control}`)
+      expect(body.innerHTML).toBe(formatted)
+      expect(handleKeyDown).toHaveReturnedWith(true)
+      await savedBody(formatted)
+    })
+
+    it.each(['button', 'shortcut'])('clears only emphasis formatting via %s', async (method) => {
+      const { body, user } = await openBody()
+      paste(body, 'Intro\nKeep link\nEnd', `<p>Intro</p><blockquote><ul><li><p><strong><em><u><s><a href="${url}">Keep link</a></s></u></em></strong></p></li></ul></blockquote><p>End</p>`)
+      const formattedLink = within(body).getByRole('link')
+      expect(formattedLink.closest('blockquote ul li')).toBeTruthy()
+      const linkText = document.createTreeWalker(formattedLink, NodeFilter.SHOW_TEXT).nextNode()!
+      expect(body.querySelectorAll('strong, em, u, s')).toHaveLength(4)
+      selectEditorText(linkText, 0, 'Keep link'.length)
+      if (method === 'button') await user.click(formatting().getByRole('button', { name: /^Clear formatting / }))
+      else await user.keyboard('{Control>}[Backslash]{/Control}')
+      expect(body.querySelector('strong, em, u, s')).toBeNull()
+      const link = body.querySelector('blockquote ul li a')
+      expect(link?.getAttribute('href')).toBe(url)
+      expect(link?.textContent).toBe('Keep link')
+      await savedBody(body.innerHTML)
+    })
+
+    it('can undo and redo a formatting change through the toolbar', async () => {
+      const { body, user } = await openBody()
+      paste(body, 'Format me')
+      const text = body.querySelector('p')!.firstChild!
+      selectEditorText(text, 0, 'Format me'.length)
+      await user.click(formatting().getByRole('button', { name: /^Bold / }))
+      expect(body.querySelector('strong')?.textContent).toBe('Format me')
+      await user.click(formatting().getByRole('button', { name: /^Undo / }))
+      expect(body.innerHTML).toBe('<p>Format me</p>')
+      await user.click(formatting().getByRole('button', { name: /^Redo / }))
+      await savedBody('<p><strong>Format me</strong></p>')
+    })
+
+    it('opens the switcher with Ctrl+K in Subject', async () => {
+      const { user } = await openBody()
+      await user.click(screen.getByRole('textbox', { name: 'Subject' }))
+      await user.keyboard('{Control>}k{/Control}')
+      expect(await screen.findByRole('listbox', { name: 'Views' })).toBeTruthy()
+      expect(screen.queryByRole('dialog', { name: 'Edit link' })).toBeNull()
+    })
+
+    it.each([false, true])('can leave the body for the switcher and keep the draft (dialog open: %s)', async (openLink) => {
+      const { body, user } = await openBody()
+      paste(body, 'Keep this draft')
+      const [draft] = server.drafts.values()
+      if (openLink) {
+        await user.keyboard('{Control>}k{/Control}')
+        expect(screen.getByRole('dialog', { name: 'Edit link' })).toBeTruthy()
+        expect(screen.queryByRole('listbox', { name: 'Views' })).toBeNull()
+        await user.keyboard('{Escape}')
+        expect(screen.queryByRole('dialog', { name: 'Edit link' })).toBeNull()
+        expect(document.activeElement).toBe(body)
+        expect(screen.getByRole('textbox', { name: 'Subject' })).toBeTruthy()
+        expect(location.pathname).toBe(`/compose/${draft.id}`)
+      }
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Subject' })).toBeNull())
+      await user.keyboard('{Control>}k{/Control}')
+      expect(await screen.findByRole('listbox', { name: 'Views' })).toBeTruthy()
+      await savedBody('<p>Keep this draft</p>')
+    })
+
+    it('adds a link to selected text with Ctrl+K and Enter', async () => {
+      const { body, user } = await openBody()
+      await user.type(screen.getByRole('textbox', { name: 'To' }), 'bob@example.org')
+      body.focus()
+      paste(body, 'Read more')
+      selectEditorText(body.querySelector('p')!.firstChild!, 0, 'Read more'.length)
+      await user.keyboard('{Control>}k{/Control}')
+      const input = within(screen.getByRole('dialog', { name: 'Edit link' })).getByRole('textbox', { name: 'URL' })
+      expect(document.activeElement).toBe(input)
+      await user.type(input, url)
+      await user.keyboard('{Enter}')
+      expect(screen.queryByRole('dialog', { name: 'Edit link' })).toBeNull()
+      expect(document.activeElement).toBe(body)
+      const link = within(body).getByRole('link', { name: 'Read more' })
+      expect(link.getAttribute('href')).toBe(url)
+      await savedBody(body.innerHTML)
+      expect(server.requests.some((request) => request.type === 'send_draft')).toBe(false)
+    })
+
+    it.each([
+      ['example.net', 'https://example.net'],
+      ['http://example.net/path', 'http://example.net/path'],
+      ['mailto:mail@example.net', 'mailto:mail@example.net'],
+      ['tel:+123456789', 'tel:+123456789'],
+      ['ftp://example.net', 'ftp://example.net'],
+    ])('resolves %s to %s in the link dialog', async (value, href) => {
+      const { body, user } = await openBody()
+      await user.keyboard('{Control>}k{/Control}')
+      await user.type(screen.getByRole('textbox', { name: 'URL' }), `${value}{Enter}`)
+      expect(within(body).getByRole('link').getAttribute('href')).toBe(href)
+      await savedBody(body.innerHTML)
+    })
+
+    it('abandons link editing when focus moves to Subject', async () => {
+      const { body, user } = await openBody()
+      paste(body, 'Read documentation', linkedText)
+      const link = within(body).getByRole('link')
+      selectEditorText(link.firstChild!, 3)
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      const input = screen.getByRole('textbox', { name: 'URL' })
+      await user.clear(input)
+      await user.type(input, 'https://example.net')
+      expect(input).toBe(document.activeElement)
+
+      const subject = screen.getByRole('textbox', { name: 'Subject' })
+      await user.click(subject)
+      expect(screen.queryByRole('dialog', { name: 'Edit link' })).toBeNull()
+      expect(subject).toBe(document.activeElement)
+      expect(link.getAttribute('href')).toBe(url)
+    })
+
+    it('returns focus to the body when a remote edit cancels the link dialog', async () => {
+      const { body, user } = await openBody()
+      paste(body, 'Earlier text')
+      await savedBody('<p>Earlier text</p>')
+      selectEditorText(body.querySelector('p')!.firstChild!, 'Earlier text'.length)
+      await user.keyboard('{Control>}k{/Control}')
+      const input = screen.getByRole('textbox', { name: 'URL' })
+      await user.type(input, 'example.net')
+      expect(input).toBe(document.activeElement)
+
+      const { editor } = body as HTMLElement & { editor: Editor }
+      const selectionUpdated = vi.fn()
+      editor.on('selectionUpdate', selectionUpdated)
+      const [draft] = server.drafts.values()
+      act(() => server.editElsewhere(draft.id, 'body', { offset: 3, delete: 'Earlier', insert: 'Current' }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit link' })).toBeNull())
+      expect(document.activeElement).toBe(body)
+      expect(body.textContent).toBe('Current text')
+      expect(selectionUpdated).not.toHaveBeenCalled()
+      await user.keyboard('c')
+      expect(server.requests.filter((op) => op.type === 'create_draft')).toHaveLength(1)
+      expect(location.pathname).toBe(`/compose/${draft.id}`)
+    })
+
+    it('lets Ctrl+K reach the switcher while Escape waits for a body save', async () => {
+      const { body, user } = await openBody()
+      const request = server.request.bind(server)
+      let release!: () => void
+      let started!: () => void
+      const saving = new Promise<void>((resolve) => { release = resolve })
+      const sent = new Promise<void>((resolve) => { started = resolve })
+      vi.spyOn(server, 'request').mockImplementation(async (op) => {
+        if (op.type === 'edit_draft' && op.field === 'body') {
+          started()
+          await saving
+        }
+        return request(op)
+      })
+      typeText(body, 'Keep the pending edit')
+      try {
+        await user.keyboard('{Escape}')
+        await sent
+        expect(screen.getByRole('form', { name: 'Compose' })).toBeTruthy()
+        await user.keyboard('{Control>}k{/Control}')
+        expect(screen.queryByRole('dialog', { name: 'Edit link' })).toBeNull()
+        expect(await screen.findByRole('listbox', { name: 'Views' })).toBeTruthy()
+      } finally {
+        release()
+      }
+      await waitFor(() => expect(screen.queryByRole('form', { name: 'Compose' })).toBeNull())
+      await savedBody('<p>Keep the pending edit</p>')
+      expect(screen.getByRole('listbox', { name: 'Views' })).toBeTruthy()
+    })
+
+    it('lets Ctrl+K open the switcher after Escape cannot save the draft', async () => {
+      const { body, user } = await openBody()
+      const request = server.request.bind(server)
+      vi.spyOn(server, 'request').mockImplementation((op) =>
+        op.type === 'edit_draft' && op.field === 'body'
+          ? Promise.reject(new Error('Could not save draft'))
+          : request(op),
+      )
+      typeText(body, 'Keep the unsaved draft')
+      const [draft] = server.drafts.values()
+      await user.keyboard('{Escape}')
+      await screen.findByText('Could not save draft')
+      await user.keyboard('{Control>}k{/Control}')
+
+      expect(screen.queryByRole('dialog', { name: 'Edit link' })).toBeNull()
+      expect(await screen.findByRole('listbox', { name: 'Views' })).toBeTruthy()
+      expect(body.textContent).toBe('Keep the unsaved draft')
+      expect(server.drafts.has(draft.id)).toBe(true)
+      expect(location.pathname).toBe(`/compose/${draft.id}`)
+    })
+
+    it('focuses the plain body when another tab switches format during link editing', async () => {
+      const { body, user } = await openBody()
+      typeText(body, 'Draft before switch')
+      await savedBody('<p>Draft before switch</p>')
+      await user.keyboard('{Control>}k{/Control}')
+      expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'URL' }))
+
+      const [draft] = server.drafts.values()
+      act(() => { server.formatElsewhere(draft.id, 'plain', 'Draft before switch') })
+      const plain = await screen.findByRole('textbox', { name: 'Body' })
+      expect(screen.queryByRole('dialog', { name: 'Edit link' })).toBeNull()
+      expect(plain).toHaveProperty('value', 'Draft before switch')
+      expect(document.activeElement).toBe(plain)
+      await user.keyboard('c')
+      expect(server.requests.filter((op) => op.type === 'create_draft')).toHaveLength(1)
+      expect(location.pathname).toBe(`/compose/${draft.id}`)
+    })
+
+    it('offers a new link instead of editing either of two selected links', async () => {
+      const { body, user } = await openBody()
+      const other = 'https://example.net'
+      paste(body, 'LeftRight', `<p><a href="${url}">Left</a><a href="${other}">Right</a></p>`)
+      const [left, right] = body.querySelectorAll('a')
+      selectEditorText(left.firstChild!, 1)
+      expect(await screen.findByRole('button', { name: 'Edit' })).toBeTruthy()
+      document.getSelection()!.setBaseAndExtent(left.firstChild!, 1, right.firstChild!, 4)
+      fireEvent(document, new Event('selectionchange'))
+      await waitFor(() => expect(formatting().getByRole('button', { name: /^Link / }).getAttribute('aria-pressed')).toBe('false'))
+      expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull()
+
+      await user.keyboard('{Control>}k{/Control}')
+      const input = screen.getByRole('textbox', { name: 'URL' })
+      expect(input).toHaveProperty('value', '')
+      await user.type(input, 'https://example.com/new{Enter}')
+      expect([...body.querySelectorAll('a')].map((link) => [link.getAttribute('href'), link.textContent])).toEqual([
+        [url, 'L'],
+        ['https://example.com/new', 'eftRigh'],
+        [other, 't'],
+      ])
+      await savedBody(body.innerHTML)
+    })
+
+    it('abandons link editing if the editor selection moves while the URL has focus', async () => {
+      const { body, user } = await openBody()
+      paste(body, 'Read documentation', linkedText)
+      const link = within(body).getByRole('link')
+      selectEditorText(link.firstChild!, 3)
+      await user.keyboard('{Control>}k{/Control}')
+      expect(screen.getByRole('textbox', { name: 'URL' })).toBe(document.activeElement)
+
+      const { editor } = body as HTMLElement & { editor: Editor }
+      act(() => { editor.commands.setTextSelection(2) })
+      expect(screen.queryByRole('dialog', { name: 'Edit link' })).toBeNull()
+      expect(link.getAttribute('href')).toBe(url)
+    })
+
+    it('focuses the URL field when Ctrl+K is pressed inside the open dialog', async () => {
+      const { user } = await openBody()
+      await user.keyboard('{Control>}k{/Control}')
+      const input = screen.getByRole('textbox', { name: 'URL' })
+      await user.type(input, 'example.net{Tab}')
+      expect(screen.getByRole('button', { name: 'Apply' })).toBe(document.activeElement)
+      await user.keyboard('{Control>}k{/Control}')
+      expect(input).toBe(document.activeElement)
+      expect(input).toHaveProperty('value', 'example.net')
+      expect(screen.queryByRole('listbox', { name: 'Views' })).toBeNull()
+    })
+
+    it.each([
+      'javascript:alert(1)', 'example.net.', '/relative/path', '#section', '//example.net', 'callto:123',
+      'https:example.net', 'https:/example.net',
+    ])('refuses %s as a link destination', async (value) => {
+      const { body, user } = await openBody()
+      await user.click(formatting().getByRole('button', { name: /^Link / }))
+      const dialog = within(screen.getByRole('dialog', { name: 'Edit link' }))
+      await user.type(dialog.getByRole('textbox', { name: 'URL' }), `${value}{Enter}`)
+      expect(dialog.getByRole('alert').textContent).toBe('This URL is not allowed.')
+      expect(within(body).queryByRole('link')).toBeNull()
+    })
+
+    it('keeps the link bar row mounted when the caret leaves and reenters a link', async () => {
+      const { body } = await openBody()
+      paste(body, 'Read documentation now', `<p>Read <a href="${url}">documentation</a> now</p>`)
+      const link = within(body).getByRole('link', { name: 'documentation' })
+      selectEditorText(link.firstChild!, 3)
+      const bar = (await screen.findByRole('link', { name: url })).parentElement!
+      expect(bar.getAttribute('aria-hidden')).toBe('false')
+
+      selectEditorText(body.querySelector('p')!.lastChild!, 4)
+      await waitFor(() => expect(bar.getAttribute('aria-hidden')).toBe('true'))
+      expect(bar.isConnected).toBe(true)
+      expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
+
+      selectEditorText(link.firstChild!, 3)
+      expect((await screen.findByRole('link', { name: url })).parentElement).toBe(bar)
+    })
+
+    it.each([0, 1])('edits a one-character link from boundary %d', async (offset) => {
+      const { body, user } = await openBody()
+      paste(body, 'Read x now', `<p>Read <a href="${url}">x</a> now</p>`)
+      const link = within(body).getByRole('link', { name: 'x' })
+      selectEditorText(link.firstChild!, offset)
+      expect((await screen.findByRole('link', { name: url })).getAttribute('href')).toBe(url)
+
+      await user.keyboard('{Control>}k{/Control}')
+      const input = screen.getByRole('textbox', { name: 'URL' })
+      expect(input).toHaveProperty('value', url)
+      await user.clear(input)
+      await user.type(input, 'https://example.net/new{Enter}')
+      expect(within(body).getAllByRole('link')).toHaveLength(1)
+      expect(within(body).getByRole('link', { name: 'x' }).getAttribute('href')).toBe('https://example.net/new')
+      expect(body.textContent).toBe('Read x now')
+      await savedBody(body.innerHTML)
+    })
+
+    it('does not target either of two different links touching the caret', async () => {
+      const { body, user } = await openBody()
+      paste(body, 'LeftRight', `<p><a href="${url}">Left</a><a href="https://example.net">Right</a></p>`)
+      const left = within(body).getByRole('link', { name: 'Left' })
+      selectEditorText(left.firstChild!, 1)
+      expect(await screen.findByRole('button', { name: 'Edit' })).toBeTruthy()
+
+      selectEditorText(left.firstChild!, 'Left'.length)
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull())
+      expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull()
+      await user.keyboard('{Control>}k{/Control}')
+      expect(screen.getByRole('textbox', { name: 'URL' })).toHaveProperty('value', '')
+    })
+
+    it('targets a link where the caret separates runs with the same href', async () => {
+      const { body, user } = await openBody()
+      paste(body, 'xy', `<p><a href="${url}"><strong>x</strong>y</a></p>`)
+      selectEditorText(body.querySelector('strong')!.firstChild!, 1)
+      expect((await screen.findByRole('link', { name: url })).getAttribute('href')).toBe(url)
+      await user.keyboard('{Control>}k{/Control}')
+      expect(screen.getByRole('textbox', { name: 'URL' })).toHaveProperty('value', url)
+    })
+
+    it.each(['empty URL', 'Remove'])('shows the link bar at the caret and unlinks via %s', async (method) => {
+      const { body, user } = await openBody()
+      paste(body, 'Read documentation', linkedText)
+      const link = within(body).getByRole('link', { name: 'documentation' })
+      selectEditorText(link.firstChild!, 3)
+      const preview = await screen.findByRole('link', { name: url })
+      expect(preview.getAttribute('href')).toBe(url)
+      expect(preview.getAttribute('target')).toBe('_blank')
+      const { editor } = body as HTMLElement & { editor: Editor }
+      const transactions = vi.fn()
+      editor.on('transaction', transactions)
+      if (method === 'Remove') {
+        await user.click(screen.getByRole('button', { name: 'Remove' }))
+      } else {
+        await user.click(screen.getByRole('button', { name: 'Edit' }))
+        const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'URL' })
+        expect(input.value).toBe(url)
+        await user.clear(input)
+        await user.keyboard('{Enter}')
+      }
+      expect(within(body).queryByRole('link')).toBeNull()
+      expect(screen.queryByRole('link', { name: url })).toBeNull()
+      expect(transactions).toHaveBeenCalledWith(expect.objectContaining({
+        transaction: expect.objectContaining({ scrolledIntoView: true }),
+      }))
+      await savedBody('<p>Read documentation</p>')
+    })
+
+    it.each(['# x', '- x', '1. x', '> x', '**x**', '---'])('saves typed %j as literal text', async (input) => {
+      const { body } = await openBody()
+      for (const char of input) typeText(body, char)
+      await savedBody(`<p>${input.replace('>', '&gt;')}</p>`)
+    })
+
+    it('pastes Markdown emphasis as literal text', async () => {
+      const { body } = await openBody()
+      paste(body, '**x**')
+      await savedBody('<p>**x**</p>')
+    })
+
+    it('flattens pasted preformatted text without introducing nonbreaking spaces', async () => {
+      const { body } = await openBody()
+      const code = 'count =  2\nprint(count)'
+      paste(body, code, `<pre><code>${code}</code></pre>`)
+      await savedBody('<p>count =  2<br>print(count)</p>')
+    })
+
+    it.each([
+      {
+        shape: 'heading, preformatted text, inline code and rule',
+        legacy: '<h1>Heading</h1><pre><code>line 1\n\tline   <em>2</em></code></pre><p>A <code>code</code> sample</p><hr>',
+        flattened: '<p>Heading</p><p>line 1<br>\tline   <em>2</em></p><p>A code sample</p>',
+        reparsed: '<p>Heading</p><p>line 1<br>line <em>2</em></p><p>A code sample</p>',
+      },
+      {
+        shape: 'whitespace-only pre block',
+        legacy: '<p>First</p><pre><code>\n\n</code></pre><p>Last</p>',
+        flattened: '<p>First</p><p><br><br></p><p>Last</p>',
+      },
+      {
+        shape: 'pre block with blank and indented lines before a terminal list',
+        legacy: '<h1>Heading</h1><pre><code>one\n\n  two</code></pre><ul><li><p>Last</p></li></ul>',
+        flattened: '<p>Heading</p><p>one<br><br>  two</p><ul><li><p>Last</p></li></ul><p></p>',
+        reparsed: '<p>Heading</p><p>one<br><br>two</p><ul><li><p>Last</p></li></ul><p></p>',
+      },
+    ])('keeps text and line breaks through legacy reopen with $shape', async ({ legacy, flattened, reparsed = flattened }) => {
+      const request = server.request.bind(server)
+      vi.spyOn(server, 'request').mockImplementation((op) =>
+        request(op.type === 'create_draft' ? { ...op, content: { ...op.content, body: legacy } } : op),
+      )
+      const { body, user } = await openBody()
+      selectEditorText(body.querySelector('p')!.firstChild!, 1)
+      await user.click(screen.getByRole('textbox', { name: 'Subject' }))
+      await user.keyboard('Keep original')
+      const [draft] = server.drafts.values()
+      await waitFor(() => expect(server.drafts.get(draft.id)?.content.subject).toBe('Keep original'))
+      expect(server.drafts.get(draft.id)?.content.body).toBe(legacy)
+      expect(server.requests.some((op) => op.type === 'edit_draft' && op.field === 'body')).toBe(false)
+
+      const insert = (element: HTMLElement, text: string) => {
+        element.focus()
+        const { editor } = element as HTMLElement & { editor: Editor }
+        act(() => { editor.commands.setTextSelection(1) })
+        typeText(element, text)
+      }
+      insert(body, 'Edited ')
+      await savedBody(flattened.replace('<p>', '<p>Edited '))
+      expect(server.drafts.get(draft.id)?.content.body).not.toMatch(/\u00a0|&nbsp;/i)
+
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('form', { name: 'Compose' })).toBeNull())
+      await backInHistory(1)
+      await screen.findByRole('form', { name: 'Compose' })
+      const reopened = screen.getByLabelText('Body').querySelector<HTMLElement>('.ProseMirror')!
+      expect(reopened).not.toBe(body)
+      insert(reopened, 'Reopened ')
+      await savedBody(reparsed.replace('<p>', '<p>Reopened Edited '))
+      expect(server.drafts.get(draft.id)?.content.body).not.toMatch(/\u00a0|&nbsp;/i)
+    })
+
+    it('removes formatting controls when another tab discards the draft', async () => {
+      const { user } = await openBody()
+      await user.keyboard('{Control>}k{/Control}')
+      expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'URL' }))
+      expect(formatting().getByRole<HTMLButtonElement>('button', { name: /^Bold / }).disabled).toBe(false)
+      const [draft] = server.drafts.values()
+      await server.request({ type: 'delete_draft', draft: draft.id })
+      await screen.findByText('This draft was sent or discarded.')
+      expect(screen.queryByRole('toolbar', { name: 'Message formatting' })).toBeNull()
+      expect(screen.queryByRole('dialog', { name: 'Edit link' })).toBeNull()
+      // With the draft gone, the app's standard focus fallback takes over.
+      await user.keyboard('{Shift}')
+      expect(resting()).toBe(true)
+    })
+
+    it('shows the Quote button pressed in the quoted part of an HTML reply', async () => {
+      const message = server.deliver('work', 'HTML message')
+      server.html.set(message.message, '<p>Quoted message</p>')
+      const user = await start()
+      await user.keyboard('{Enter}')
+      await screen.findByTitle('Message body')
+      await user.keyboard('r')
+      await screen.findByRole('toolbar', { name: 'Message formatting' })
+      const body = screen.getByLabelText('Body').querySelector<HTMLElement>('.ProseMirror')!
+      const quote = body.querySelector('blockquote p')!
+      expect(quote.textContent).toBe('Body of HTML message')
+      selectEditorText(quote.firstChild!, 1)
+      await waitFor(() => expect(formatting().getByRole('button', { name: /^Quote / }).getAttribute('aria-pressed')).toBe('true'))
+    })
   })
 
   it('saves a pasted HTML link in an event description', async () => {
@@ -1906,8 +2396,12 @@ describe('compose', () => {
     const toPlain = await screen.findByRole('button', { name: 'Switch to plain text' })
     expect(rich().getAttribute('contenteditable')).toBe('true')
     rich().focus()
+    await user.keyboard('{Control>}k{/Control}')
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'URL' }))
     await user.click(toPlain)
     await conversion.sent
+    expect(screen.queryByRole('dialog', { name: 'Edit link' })).toBeNull()
+    for (const button of formatting().getAllByRole<HTMLButtonElement>('button')) expect(button.disabled).toBe(true)
     expect(rich().getAttribute('contenteditable')).toBe('false')
     await user.keyboard('Ignored')
     expect(rich().textContent).toBe('')
@@ -1916,6 +2410,8 @@ describe('compose', () => {
     const plain = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Body' })
     await waitFor(() => expect(plain.readOnly).toBe(false))
     expect(plain.value).toBe('Saved text')
+    expect(document.activeElement).toBe(plain)
+    expect(screen.queryByRole('toolbar', { name: 'Message formatting' })).toBeNull()
     conversion = delay()
     plain.focus()
     await user.click(screen.getByRole('button', { name: 'Switch to HTML' }))
@@ -1926,6 +2422,11 @@ describe('compose', () => {
     release()
     await waitFor(() => expect(rich().getAttribute('contenteditable')).toBe('true'))
     expect(rich().textContent).toBe('Saved text')
+    expect(document.activeElement).toBe(rich())
+    selectEditorText(rich().querySelector('p')!.firstChild!, 0, 'Saved text'.length)
+    await user.click(formatting().getByRole('button', { name: /^Bold / }))
+    const [draft] = server.drafts.values()
+    await waitFor(() => expect(server.drafts.get(draft.id)?.content.body).toBe('<p><strong>Saved text</strong></p>'))
   })
 
   it.each(['Switch to HTML', 'Send', 'Escape'])('keeps unsaved text if %s cannot flush', async (action) => {

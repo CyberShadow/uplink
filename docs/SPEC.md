@@ -2404,10 +2404,27 @@ IMAP's per-folder copies, and a REST fake is practical to test against
 
 ### 8.5 Compose
 
-- **Body**: TipTap (StarterKit) edits HTML drafts. Links appear underlined in
-  the accent colour and end before any text typed immediately after them.
-  Plain drafts use a monospace textarea and store the text as typed. The account's
-  `compose_format` sets the format of new messages and defaults to `html`.
+- **Body**. The TipTap email editor uses paragraphs, line breaks, bold,
+  italic, underline, strikethrough, links, lists and blockquotes. The
+  formatting toolbar offers only formats retained by ammonia on send.
+  Clear formatting removes the four text styles while preserving links,
+  lists and quotes. Markdown-style typing and pasting stay literal, and
+  URLs still autolink. Pasted headings become paragraphs, code becomes
+  plain text, and horizontal rules disappear. The same normalization
+  applies to older drafts when the body is next edited.
+  Links are underlined in the accent colour and end before text typed
+  immediately after them. With the caret or selection inside one link,
+  the toolbar shows its URL with controls for opening, editing and
+  removing it. The Link button and `Mod+K` open the URL dialog under the
+  toolbar. Enter applies the URL,
+  or removes the link if the field is empty. Recognized hostnames
+  without a scheme use HTTPS. Other destinations need an absolute URL
+  with a supported scheme. Escape closes the dialog and restores
+  body focus. Leaving the dialog or changing the editor document or
+  selection cancels the link edit.
+  Plain drafts use a monospace textarea and store the text as typed. The
+  account's `compose_format` sets the format of new messages and defaults
+  to `html`.
 - **Switching format**: use the compose button or `Ctrl+Shift+0`
   (`Cmd+Shift+0` on macOS), including from within the body editor. The
   server converts HTML using the same
@@ -4177,8 +4194,8 @@ messages were flagged have no `room_event`, and read as none.
 - **Vite 7** dev server / bundler.
 - **TypeScript** strict.
 - **TipTap** for the compose WYSIWYG: its framework-agnostic core
-  (`@tiptap/core`, `@tiptap/starter-kit`), driven from a Preact effect, so
-  no `preact/compat` (§15.1).
+  (`@tiptap/core`, `@tiptap/starter-kit`) with an email extension set and
+  a Preact toolbar. It runs directly in Preact (§15.1).
 - **tinykeys** for keyboard shortcuts (Gmail-style `j`/`k`/`gi`/`c`).
 - **@tanstack/react-virtual** for virtualized message lists.
 
@@ -4217,6 +4234,8 @@ Vitest runs from the same config (jsdom).
 ### 12.4 Views
 
 ```
+src/editor/                # shared editor schema, commands, toolbar, and content styles
+
 src/views/
 ├── App.tsx                # shell: header, nav, routes, notice bar
 ├── Nav.tsx                # views, mail labels, Matrix rooms, history
@@ -4275,8 +4294,25 @@ The notable choices we are NOT picking:
 Implemented: `j k o Enter u x *a *n e s l Shift+i Shift+u gi gs gt gd /
 ?` (M4), `c r a f` (M6), and in compose `Ctrl+Enter` send, `Esc` close
 (the draft stays), and `Ctrl+Shift+0` switch between plain text and HTML.
-These compose shortcuts work from within its fields. Shortcuts work with
-the focus in a mail's frame too (on a link clicked), which has no scripts
+These compose shortcuts work from within its fields. In the HTML body,
+`Mod` is Ctrl on Linux and Windows and Cmd on macOS:
+
+| Shortcut | Action |
+|---|---|
+| `Mod+B`, `Mod+I`, `Mod+U` | Bold, italic, underline |
+| `Mod+Shift+X` | Strikethrough |
+| `Mod+K` | Insert or edit a link |
+| `Mod+Shift+7`, `Mod+Shift+8`, `Mod+Shift+9` | Numbered list, bulleted list, quote |
+| `Mod+\` | Clear formatting |
+| `Mod+Z` | Undo |
+| `Mod+Shift+Z`, `Mod+Y` | Redo |
+| `Tab`, `Shift+Tab` | Indent, outdent in a list |
+
+`Mod+K` opens the app switcher from other Compose fields. From the
+HTML body, Escape closes Compose and keeps the draft. If the link
+dialog is open, the first Escape closes it and the second closes Compose.
+
+Shortcuts work with the focus in a mail's frame too (on a link clicked), which has no scripts
 to pass its keys on: the app listens on the frame's window, of its
 origin, and Escape leaves the frame. `gd` goes to
 uplink's own drafts; Gmail's DRAFT label is listed as "Gmail drafts".
@@ -5721,8 +5757,14 @@ it via `preact/compat` is common but not officially supported. Risks:
 framework-agnostic: `new Editor({ element })` in a Preact layout effect,
 destroyed on unmount, with no React bindings and no `preact/compat`. It
 works in Chromium (e2e test) and under jsdom (view tests). Its bundle
-(~125 KB gzipped, mostly ProseMirror) is a separate chunk loaded when
-compose first opens; the main bundle stays ~23 KB.
+(about 113 kB gzipped, mostly ProseMirror) is a separate chunk loaded
+when an editor first opens. The main entry is about 117 kB gzipped.
+
+TipTap's official React UI was evaluated under `preact/compat` in
+December 2026. It worked in Chromium, added about 99 kB gzip and
+12,500 copied lines, required a separate Vitest optimizer mode, and
+mostly offered formats stripped by ammonia. The email editor uses
+TipTap core with a Preact toolbar.
 
 ### 15.2 Gmail GCP project ownership
 
@@ -6256,6 +6298,7 @@ would add a third subscription — out of scope for MVP.
 | `tinykeys`                | Keyboard shortcuts                                         |
 | `@tanstack/react-virtual` | List virtualization                                        |
 | `@tiptap/core` + `@tiptap/starter-kit` | WYSIWYG compose (lazy-loaded)             |
+| `@tiptap/extension-link` | Link editing and automatic linking                         |
 | `vitest` + `@testing-library/preact` | Tests                                           |
 
 ---

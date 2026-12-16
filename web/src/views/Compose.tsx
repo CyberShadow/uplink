@@ -1,20 +1,21 @@
 // The compose window (SPEC §8.5): address fields, subject, and an HTML or
 // plain-text editor for the body. TipTap's core is framework-agnostic, so
-// it is used directly with the shared editor link extension and styles
+// it is used directly with the email extension set and a Preact toolbar
 // (SPEC §15.1). TipTap loads lazily.
 
-import { Editor } from '@tiptap/core'
-import StarterKit from '@tiptap/starter-kit'
+import type { Editor } from '@tiptap/core'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { useLocation } from 'preact-iso'
 import type { Draft, DraftField } from '../generated/protocol'
 import { diff, movePosition } from '../compose/splice'
 import { useServices } from '../context'
 import contentStyles from '../editor/content.module.css'
-import { Link } from '../editor/link'
+import * as commands from '../editor/commands'
+import { createEmailEditor } from '../editor/extensions'
+import { Toolbar, type ToolbarHandle } from '../editor/Toolbar'
 import type { ComposeSession } from '../stores/drafts'
 import { defaultAddress, identityOf } from '../identities'
-import { keepFocus, useKeymap } from '../keymap'
+import { keepFocus, useKeymap, useKeymapHandler } from '../keymap'
 import styles from './Compose.module.css'
 import { fileSize } from './size'
 import { useTitle } from '../title'
@@ -43,9 +44,13 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
   const form = useRef<HTMLFormElement>(null)
   const inputs = useRef(new Map<DraftField, HTMLInputElement>())
   const editor = useRef<Editor | null>(null)
+  const [toolbarEditor, setToolbarEditor] = useState<Editor | null>(null)
+  const toolbar = useRef<ToolbarHandle>(null)
+  const bodyComposite = useRef<HTMLDivElement>(null)
   const htmlBody = useRef<HTMLDivElement>(null)
   const plainBody = useRef<HTMLTextAreaElement>(null)
   const opened = useRef(false)
+  const closing = useRef(false)
   const plain = draft.content.format === 'plain'
   const content = session.content.value
   const gone = session.state.value === 'gone'
@@ -66,7 +71,17 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
     else route('/')
   }
   const close = async () => {
-    if (await session.flush() || session.state.value === 'gone') leave()
+    if (closing.current) return
+    closing.current = true
+    const focusedBody = editor.current?.view.hasFocus()
+    if (focusedBody) form.current!.focus()
+    try {
+      if (await session.flush() || session.state.value === 'gone') {
+        leave()
+      }
+    } finally {
+      closing.current = false
+    }
   }
   const send = async () => {
     if (uploading > 0 || switching) return
@@ -90,12 +105,26 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
   useKeymap({ send, close }, { within: form })
   useKeymap({ toggleDraftFormat }, { within: form, capture: true })
 
-  // Keep both hosts mounted so focus can be checked before either is hidden.
+  const richCommand = (command: (instance: Editor) => void) => () => {
+    if (!gone && !switching) command(editor.current!)
+  }
+  const richKeys = useKeymapHandler({
+    bold: richCommand(commands.toggleBold),
+    italic: richCommand(commands.toggleItalic),
+    underline: richCommand(commands.toggleUnderline),
+    strike: richCommand(commands.toggleStrike),
+    link: richCommand(() => toolbar.current!.openLink()),
+    numberedList: richCommand(commands.toggleOrderedList),
+    bulletList: richCommand(commands.toggleBulletList),
+    quote: richCommand(commands.toggleBlockquote),
+    clearFormatting: richCommand(commands.clearFormatting),
+  })
+
+  // Keep the body controls mounted until replacement can carry their focus forward.
   useLayoutEffect(() => {
     const html = htmlBody.current!
     const textarea = plainBody.current!
-    const active = document.activeElement
-    const focusBody = html.contains(active) || active === textarea
+    const focusBody = bodyComposite.current!.contains(document.activeElement)
     const first = !opened.current
     opened.current = true
     editor.current?.destroy()
@@ -105,20 +134,21 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
     if (plain) {
       textarea.setSelectionRange(0, 0)
     } else {
-      editor.current = new Editor({
-        element: html,
-        extensions: [StarterKit.configure({ link: false }), Link],
-        content: session.content.peek().body,
-        onUpdate: ({ editor }) => session.set('body', editor.getHTML()),
-      })
+      editor.current = createEmailEditor(html, session.content.peek().body,
+        ({ editor, transaction }) => {
+          // A selection or focus change can trigger appended document normalization.
+          if (transaction.docChanged) session.set('body', editor.getHTML())
+        },
+        { handleKeyDown: (_view, event) => richKeys(event) })
     }
+    setToolbarEditor(editor.current)
     if (first && session.content.peek().to === '') {
       inputs.current.get('to')!.focus()
     } else if (first || focusBody) {
       if (plain) textarea.focus()
       else editor.current!.view.focus()
     }
-  }, [session, plain, draft.format_revision])
+  }, [session, plain, draft.format_revision, richKeys])
 
   useLayoutEffect(() => () => editor.current?.destroy(), [])
 
@@ -178,6 +208,7 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
       ref={form}
       class={styles.compose}
       aria-label="Compose"
+      tabIndex={-1}
       onSubmit={(event) => {
         event.preventDefault()
         send()
@@ -205,16 +236,19 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft }) {
       )}
       {ADDRESS_FIELDS.map(([name, label]) => field(name, label))}
       {field('subject', 'Subject')}
-      <textarea
-        class={`${styles.body} ${styles.plain}`}
-        ref={plainBody}
-        aria-label={plain ? 'Body' : undefined}
-        value={content.body}
-        disabled={gone}
-        readOnly={switching}
-        onInput={(event) => session.set('body', event.currentTarget.value)}
-      />
-      <div class={`${styles.body} ${contentStyles.content}`} ref={htmlBody} aria-label={plain ? undefined : 'Body'} />
+      <div class={styles.bodyComposite} ref={bodyComposite}>
+        {toolbarEditor && <Toolbar key={toolbarEditor.instanceId} editor={toolbarEditor} disabled={gone || switching} controls={toolbar} />}
+        <textarea
+          class={`${styles.body} ${styles.plain}`}
+          ref={plainBody}
+          aria-label={plain ? 'Body' : undefined}
+          value={content.body}
+          disabled={gone}
+          readOnly={switching}
+          onInput={(event) => session.set('body', event.currentTarget.value)}
+        />
+        <div class={`${styles.body} ${contentStyles.content}`} ref={htmlBody} aria-label={plain ? undefined : 'Body'} />
+      </div>
       {draft.attachments.length > 0 && (
         <ul class={styles.attachments} aria-label="Attachments">
           {draft.attachments.map((a) => (

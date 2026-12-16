@@ -4,7 +4,7 @@
 
 import { type RefObject } from 'preact'
 import { signal } from '@preact/signals'
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import {
   matchKeybindingPress,
   parseKeybinding,
@@ -72,6 +72,12 @@ export type Action =
   | 'replyAll'
   | 'forward'
   | 'send'
+  | 'underline'
+  | 'link'
+  | 'numberedList'
+  | 'bulletList'
+  | 'quote'
+  | 'clearFormatting'
   | 'toggleDraftFormat'
   | 'close'
   | 'up'
@@ -202,14 +208,20 @@ export const KEYMAP: Binding[] = [
   { action: 'write', keys: ['i', 'Enter'], label: 'i, Enter', help: 'Write a message (in a room, whose box Esc leaves)' },
   { action: 'recallOlder', keys: ['Control+Alt+ArrowUp'], label: 'Ctrl+Alt+↑', help: "Recall the message sent before (in a room's box, as Element's): what was sent there, to send again", repeats: true },
   { action: 'recallNewer', keys: ['Control+Alt+ArrowDown'], label: 'Ctrl+Alt+↓', help: 'Recall the message sent after; past the last, what was being written', repeats: true },
-  { action: 'bold', keys: ['$mod+b'], label: `${MOD}+B`, help: "Bold: what is selected, or what is typed next (in a room's box, as Markdown)" },
-  { action: 'italic', keys: ['$mod+i'], label: `${MOD}+I`, help: "Italic (in a room's box)" },
-  { action: 'strike', keys: ['$mod+Shift+x'], label: `${MOD}+Shift+X`, help: "Struck through (in a room's box)" },
+  { action: 'bold', keys: ['$mod+b'], label: `${MOD}+B`, help: "Bold: what is selected, or what is typed next (in Compose's body or in a room's box as Markdown)" },
+  { action: 'italic', keys: ['$mod+i'], label: `${MOD}+I`, help: "Italic (in Compose's body or a room's box)" },
+  { action: 'strike', keys: ['$mod+Shift+x'], label: `${MOD}+Shift+X`, help: "Strikethrough (in Compose's body or a room's box)" },
   { action: 'code', keys: ['$mod+e'], label: `${MOD}+E`, help: "Code (in a room's box)" },
   { action: 'attach', keys: ['$mod+u'], label: `${MOD}+U`, help: "Attach files (in a room's box)" },
   { action: 'info', keys: ['m'], label: 'm', help: "The room's info and members, beside it; again, closes them (in a room)" },
   { action: 'replyAll', keys: ['a'], label: 'a', help: 'Reply all' },
   { action: 'forward', keys: ['f'], label: 'f', help: 'Forward' },
+  { action: 'underline', keys: ['$mod+u'], label: `${MOD}+U`, help: "Underline (in Compose's body)" },
+  { action: 'link', keys: ['$mod+k'], label: `${MOD}+K`, help: "Insert or edit a link (in Compose's body)" },
+  { action: 'numberedList', keys: ['$mod+Shift+Digit7'], label: `${MOD}+Shift+7`, help: "Toggle a numbered list (in Compose's body)" },
+  { action: 'bulletList', keys: ['$mod+Shift+Digit8'], label: `${MOD}+Shift+8`, help: "Toggle a bulleted list (in Compose's body)" },
+  { action: 'quote', keys: ['$mod+Shift+Digit9'], label: `${MOD}+Shift+9`, help: "Toggle a quote (in Compose's body)" },
+  { action: 'clearFormatting', keys: ['$mod+Backslash'], label: `${MOD}+\\`, help: "Clear bold, italic, underline and strikethrough (in Compose's body)" },
   { action: 'toggleDraftFormat', keys: ['$mod+Shift+Digit0'], label: `${MOD}+Shift+0`, help: 'Switch between plain text and HTML (also while editing the body)' },
   { action: 'send', keys: ['$mod+Enter'], label: `${MOD}+Enter`, help: 'Send (in compose; in an event: save it)' },
   { action: 'close', keys: ['Escape'], label: 'Esc', help: 'Close compose (the draft is kept), or an event unsaved' },
@@ -242,7 +254,7 @@ export const KEYMAP: Binding[] = [
   { action: 'weekView', keys: ['w'], label: 'w', help: 'Week view (in the calendar)' },
   { action: 'agendaView', keys: ['a'], label: 'a', help: 'Agenda view (in the calendar)' },
   { action: 'search', keys: ['/'], label: '/', help: 'Search' },
-  { action: 'switch', keys: ['$mod+k'], label: `${MOD}+K`, help: 'Switch to a view or room, the most recent first (also while typing)' },
+  { action: 'switch', keys: ['$mod+k'], label: `${MOD}+K`, help: "Switch to a view or room, the most recent first (also while typing, except in Compose's HTML body where it edits a link)" },
   nav('navNext', 'ArrowDown', '↓', 'The next view in the nav, as Element\'s next room'),
   nav('navPrevious', 'ArrowUp', '↑', 'The previous view in the nav'),
   nav('navNextUnread', 'Shift+ArrowDown', 'Shift+↓', 'The next view in the nav with unread'),
@@ -370,19 +382,7 @@ export function useKeymap(actions: Actions, where?: Where) {
   // At once, not after paint, so that keys pressed right after a view
   // change reach its bindings.
   useLayoutEffect(() => {
-    const bindings: Bound[] = KEYMAP.filter((b) => b.action in current.current).flatMap((b) =>
-      b.keys.map((keys) => ({
-        presses: parseKeybinding(keys),
-        shown: keys.split(' ').map((press) => press.replace('[Shift]+', '')),
-        binding: b,
-        repeats: b.repeats === true && !keys.includes(' '),
-        scope,
-        fire: (event: KeyboardEvent) => {
-          event.preventDefault()
-          current.current[b.action]!()
-        },
-      })),
-    )
+    const bindings = bindActions(current, bound, scope)
     if (!within) {
       const at = windowBindings.findIndex((b) => ranks.get(b)! > rank)
       ranks.set(bindings, rank)
@@ -393,15 +393,7 @@ export function useKeymap(actions: Actions, where?: Where) {
     }
     const element = within.current!
     if (capture) {
-      const handler = (event: KeyboardEvent) => {
-        if (event.key === undefined || event.isComposing) return
-        const binding = bindings.find((b) => b.presses.length === 1 && matchKeybindingPress(event, b.presses[0]))
-        if (!binding) return
-        // Keep the child editor from handling the shortcut, even on repeat.
-        event.stopPropagation()
-        if (!event.repeat || binding.repeats) binding.fire(event)
-        else event.preventDefault()
-      }
+      const handler = (event: KeyboardEvent) => dispatchSinglePress(bindings, event)
       element.addEventListener('keydown', handler, true)
       return () => element.removeEventListener('keydown', handler, true)
     }
@@ -414,6 +406,44 @@ export function useKeymap(actions: Actions, where?: Where) {
     element.addEventListener('keydown', handler)
     return () => element.removeEventListener('keydown', handler)
   }, [bound, scope, within, capture, rank])
+}
+
+/** Gives an editor the app bindings to run after it has read its DOM selection. */
+export function useKeymapHandler(actions: Actions) {
+  const current = useRef(actions)
+  current.current = actions
+  const bound = Object.keys(actions).sort().join()
+  return useMemo(() => {
+    const bindings = bindActions(current, bound, null)
+    return (event: KeyboardEvent) => dispatchSinglePress(bindings, event)
+  }, [bound])
+}
+
+function bindActions(current: { current: Actions }, bound: string, scope: RefObject<HTMLElement> | null): Bound[] {
+  const actions = new Set(bound.split(','))
+  return KEYMAP.filter((b) => actions.has(b.action)).flatMap((b) =>
+    b.keys.map((keys) => ({
+      presses: parseKeybinding(keys),
+      shown: keys.split(' ').map((press) => press.replace('[Shift]+', '')),
+      binding: b,
+      repeats: b.repeats === true && !keys.includes(' '),
+      scope,
+      fire: (event: KeyboardEvent) => {
+        event.preventDefault()
+        current.current[b.action]!()
+      },
+    })),
+  )
+}
+
+function dispatchSinglePress(bindings: Bound[], event: KeyboardEvent) {
+  if (event.key === undefined || event.isComposing) return false
+  const binding = bindings.find((b) => b.presses.length === 1 && matchKeybindingPress(event, b.presses[0]))
+  if (!binding) return false
+  event.stopPropagation()
+  if (!event.repeat || binding.repeats) binding.fire(event)
+  else event.preventDefault()
+  return true
 }
 
 /** A binding's keys, parsed, as bound by a component. */

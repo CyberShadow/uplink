@@ -33,6 +33,10 @@
   outline: none;
 }
 
+.bodyComposite {
+  display: contents;
+}
+
 .body {
   flex: 1;
   min-height: 200px;
@@ -131,4 +135,9 @@
 .placeholder {
   padding: 16px;
   color: var(--muted);
+}
+
+.body :global(.ProseMirror ul),
+.body :global(.ProseMirror ol) {
+  padding-inline-start: 1.5em;
 }

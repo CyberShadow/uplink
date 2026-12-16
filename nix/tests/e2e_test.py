@@ -214,6 +214,16 @@ with subtest("a file attached to a message downloads"):
     assert files == {"figures.pdf": b"%PDF-1.4 figures", "notes.txt": b"Notes on the figures"}, files
     assert forward["To"] == "<carol@example.net>", forward["To"]
 
+    html_parts = [part for part in forward.walk() if part.get_content_type() == "text/html"]
+    assert len(html_parts) == 1, html_parts
+    html_part = html_parts[0]
+    html_bytes = html_part.get_payload(decode=True)
+    assert isinstance(html_bytes, bytes), html_bytes
+    delivered_html = html_bytes.decode(html_part.get_content_charset() or "utf-8")
+    assert "<strong>Figures</strong>" in delivered_html, delivered_html
+    assert 'href="https://example.org/figures"' in delivered_html, delivered_html
+    assert "<ol>" in delivered_html and "<strong>- x</strong>" in delivered_html, delivered_html
+
 with subtest("two tabs share draft edits, format switches, and format undo"):
     draft = ui("tabs")["draft"]
     row = machine.succeed(

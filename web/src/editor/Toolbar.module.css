@@ -1,0 +1,93 @@
+.formatting {
+  position: relative;
+}
+
+.toolbar,
+.group,
+.linkBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.group {
+  padding-inline-end: 4px;
+  border-inline-end: 1px solid var(--line);
+}
+
+.group:last-child {
+  border-inline-end: none;
+}
+
+.formatting button {
+  padding: 4px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.toolbar button {
+  display: inline-flex;
+}
+
+.formatting button:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.formatting button:not(:disabled):hover,
+.formatting button[aria-pressed='true'] {
+  background: var(--hover);
+}
+
+.formatting button[aria-pressed='true'] {
+  color: var(--accent);
+}
+
+.linkBar {
+  flex-wrap: nowrap;
+}
+
+.linkBar[aria-hidden='true'] {
+  visibility: hidden;
+}
+
+.linkBar a {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.linkBar button {
+  flex-shrink: 0;
+}
+
+.linkEditor {
+  position: absolute;
+  z-index: 1;
+  inset-inline-start: 0;
+  top: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.linkEditor label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.linkEditor [role='alert'] {
+  color: var(--error-fg);
+}
