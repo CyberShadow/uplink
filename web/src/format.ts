@@ -20,6 +20,13 @@ export function dateTime(ms: number): string {
   return `${date(new Date(ms))} ${time(ms)}`
 }
 
+/** `YYYY-MM-DD HH:MM:SS.mmm`, of `ms` since the epoch, in local time with no
+ * offset; for tooltips and details, where the exact time matters. */
+export function fullDateTime(ms: number): string {
+  const t = new Date(ms)
+  return `${dateTime(ms)}:${pad(t.getSeconds())}.${String(t.getMilliseconds()).padStart(3, '0')}`
+}
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 /** For a list, as Gmail's: the time if `ms` is today, the day and month

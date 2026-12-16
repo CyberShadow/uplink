@@ -28,7 +28,7 @@ import { enterRegion, useRegion, useStops } from '../regions'
 import { useRest } from '../rest'
 import styles from './Room.module.css'
 import { RoomAvatar } from './RoomAvatar'
-import { date, dateTime, time } from '../format'
+import { date, fullDateTime, time } from '../format'
 import { TEXT, displayName, sendSummary, senderColor, shown } from '../matrix'
 import { mention } from './Autocomplete'
 import { EventRow, type Line, type LineActions, lineActions, MembershipRun, type Reacting, reveal, type Overlay } from './RoomEvent'
@@ -1182,7 +1182,7 @@ function Pending(props: { item: MatrixSend }) {
           <span class={styles.spinner} role="img" aria-label={state} title={state} />
         </span>
       ) : (
-        <time class={styles.time} dateTime={new Date(item.queued_at).toISOString()} title={dateTime(item.queued_at)}>
+        <time class={styles.time} dateTime={new Date(item.queued_at).toISOString()} title={fullDateTime(item.queued_at)}>
           {time(item.queued_at)}
         </time>
       )}

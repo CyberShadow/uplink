@@ -19,7 +19,7 @@ import { useServices } from '../context'
 import { isLocal, type MatrixStore, type Outgoing } from '../stores/matrix'
 import type { TodoStore } from '../stores/todos'
 import { ACTIVATE, keepFocus, useEscape } from '../keymap'
-import { dateTime, time } from '../format'
+import { dateTime, fullDateTime, time } from '../format'
 import {
   displayName,
   json,
@@ -212,7 +212,7 @@ export function EventRow(
   return (
     // Focusable, as the line the keys act on (`Events`).
     <li ref={row} class={classes.filter(Boolean).join(' ')} id={`${props.openThread ? '' : 'thread-'}event-${event.id}`} tabIndex={-1} data-event={event.id}>
-      <time class={styles.time} dateTime={new Date(event.ts).toISOString()} title={dateTime(event.ts)}>
+      <time class={styles.time} dateTime={new Date(event.ts).toISOString()} title={fullDateTime(event.ts)}>
         {time(event.ts)}
       </time>
       {summary !== null ? (
@@ -980,7 +980,7 @@ function Edited(props: { room: Room; event: RoomEvent }) {
       <button
         type="button"
         class={styles.edited}
-        title={`Edited ${dateTime(props.event.edit!.ts)}`}
+        title={`Edited ${fullDateTime(props.event.edit!.ts)}`}
         onMouseDown={keepFocus}
         onClick={() => setOpen(true)}
       >
@@ -1046,7 +1046,7 @@ export function MembershipRun(props: { room: Room; events: readonly RoomEvent[] 
   const first = events[0]
   return (
     <li class={`${styles.row} ${styles.state}`}>
-      <time class={styles.time} dateTime={new Date(first.ts).toISOString()} title={dateTime(first.ts)}>
+      <time class={styles.time} dateTime={new Date(first.ts).toISOString()} title={fullDateTime(first.ts)}>
         {time(first.ts)}
       </time>
       <span class={`${styles.sender} ${styles.muted}`} aria-hidden="true">
@@ -1059,7 +1059,7 @@ export function MembershipRun(props: { room: Room; events: readonly RoomEvent[] 
         <ul class={styles.run}>
           {events.map((e, i) => (
             <li key={e.id}>
-              <time class={styles.muted} title={dateTime(e.ts)}>
+              <time class={styles.muted} title={fullDateTime(e.ts)}>
                 {time(e.ts)}
               </time>{' '}
               <span class={styles.muted}>{said[i]}</span>

@@ -4,7 +4,7 @@
 // the line that has the focus, as j/k move it.
 
 import type { MemberReceipt, Room, RoomEvent } from '../generated/protocol'
-import { dateTime } from '../format'
+import { fullDateTime } from '../format'
 import { displayName } from '../matrix'
 import { pretty, ReactionKey, Versions } from './RoomEvent'
 import panel from './RoomInfo.module.css'
@@ -35,7 +35,7 @@ function Facts({ room, event, readers }: { room: Room; event: RoomEvent; readers
           {displayName(event.sender, event.sender_name)} <span class={panel.muted}>{event.sender}</span>
         </dd>
         <dt>Sent</dt>
-        <dd>{dateTime(event.ts)}</dd>
+        <dd>{fullDateTime(event.ts)}</dd>
         <dt>Type</dt>
         <dd>{kind}</dd>
         <dt>Event</dt>
