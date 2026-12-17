@@ -1,5 +1,5 @@
 import { signal } from '@preact/signals'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import DEFAULT_SOUND from '../assets/notification.wav'
@@ -469,6 +469,40 @@ describe('calendar', () => {
     ])
     const pane = await screen.findByRole('complementary', { name: 'Event' })
     await within(pane).findByRole('heading', { name: 'Long lunch' })
+  })
+
+  it('keeps the original description when editing only the subject of an event with legacy HTML', async () => {
+    const startTime = '2026-11-10T17:00:00Z'
+    const endTime = '2026-11-10T18:00:00Z'
+    const legacy = '<h1>Agenda</h1><hr><ul><li><p><code>status</code></p></li></ul>'
+    const event = server.addEvent('work', 'Planning', startTime, endTime, {}, {
+      editable: {
+        subject: 'Planning', body: legacy, location: '', start: Date.parse(startTime), end: Date.parse(endTime),
+        all_day: false, required: '', optional: '', online_meeting: false, reminder: null, show_as: 'busy', recurrence: null,
+      },
+    })
+    const user = await start(`/calendar/week/2026-11-11/${event.id}`)
+    await screen.findByRole('group', { name: 'Change' })
+    await user.keyboard('e')
+    const form = within(await screen.findByRole('form', { name: 'Edit event' }))
+    const description = form.getByLabelText('Description')
+    expect(description.textContent).toBe('Agendastatus')
+    expect(description.querySelector('h1, hr, code')).toBeNull()
+    const body = description.querySelector<HTMLElement>('.ProseMirror')!
+    expect(body.lastElementChild?.tagName).toBe('UL')
+    act(() => body.focus())
+    expect(body.lastElementChild?.tagName).toBe('P')
+
+    const subject = form.getByRole('textbox', { name: 'Subject' })
+    await user.clear(subject)
+    await user.type(subject, 'Weekly planning')
+    await user.click(form.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(server.eventRequests).toEqual([
+      expect.objectContaining({
+        type: 'update_event', event: event.id, edited: ['subject'],
+        fields: expect.objectContaining({ subject: 'Weekly planning', body: legacy }),
+      }),
+    ]))
   })
 
   it('deletes the event open with #, undoably, and cancels a meeting of a series as a whole, once asked', async () => {

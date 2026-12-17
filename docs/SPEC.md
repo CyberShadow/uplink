@@ -4076,8 +4076,8 @@ cancelled) can be edited and deleted, and events created, as Outlook's:
 its subject, required and optional attendees (address lists as typed,
 as a draft's), start and end (or the days of an all-day event), how it
 recurs, location, whether it is a Teams meeting, its reminder, how it
-shows (busy, free, …) and its description (HTML, edited in TipTap, as a
-draft's body). How it recurs is Graph's `patternedRecurrence`: daily,
+shows (busy, free, …) and its description (HTML, edited in TipTap with
+the same formatting toolbar and shortcuts as a draft's body). How it recurs is Graph's `patternedRecurrence`: daily,
 weekly on chosen days, monthly or yearly on a date or on the first to
 fourth or last such weekday, every so many, until further notice, a
 date or a number of times. Of a series, an occurrence (its times as
@@ -4294,8 +4294,9 @@ The notable choices we are NOT picking:
 Implemented: `j k o Enter u x *a *n e s l Shift+i Shift+u gi gs gt gd /
 ?` (M4), `c r a f` (M6), and in compose `Ctrl+Enter` send, `Esc` close
 (the draft stays), and `Ctrl+Shift+0` switch between plain text and HTML.
-These compose shortcuts work from within its fields. In the HTML body,
-`Mod` is Ctrl on Linux and Windows and Cmd on macOS:
+These compose shortcuts work from within its fields. The following
+formatting shortcuts apply to HTML draft bodies and event descriptions.
+`Mod` is Ctrl on Linux and Windows and Cmd on macOS.
 
 | Shortcut | Action |
 |---|---|
@@ -4308,9 +4309,10 @@ These compose shortcuts work from within its fields. In the HTML body,
 | `Mod+Shift+Z`, `Mod+Y` | Redo |
 | `Tab`, `Shift+Tab` | Indent, outdent in a list |
 
-`Mod+K` opens the app switcher from other Compose fields. From the
-HTML body, Escape closes Compose and keeps the draft. If the link
-dialog is open, the first Escape closes it and the second closes Compose.
+`Mod+K` opens the app switcher from other Compose and event fields.
+From the body, Escape closes Compose and keeps the draft, or closes the
+event editor without saving. If the link dialog is open, the first Escape
+closes it and returns focus to the body.
 
 Shortcuts work with the focus in a mail's frame too (on a link clicked), which has no scripts
 to pass its keys on: the app listens on the frame's window, of its

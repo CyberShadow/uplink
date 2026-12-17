@@ -10,13 +10,13 @@ import type { Draft, DraftField } from '../generated/protocol'
 import { diff, movePosition } from '../compose/splice'
 import { useServices } from '../context'
 import contentStyles from '../editor/content.module.css'
-import * as commands from '../editor/commands'
 import { createEmailEditor } from '../editor/extensions'
-import { Toolbar, type ToolbarHandle } from '../editor/Toolbar'
+import { Toolbar } from '../editor/Toolbar'
+import { useFormattingKeys } from '../editor/useFormattingKeys'
 import { currentHistoryEntry } from '../historyFocus'
 import type { ComposeSession } from '../stores/drafts'
 import { defaultAddress, identityOf } from '../identities'
-import { keepFocus, useKeymap, useKeymapHandler } from '../keymap'
+import { keepFocus, useKeymap } from '../keymap'
 import styles from './Compose.module.css'
 import { fileSize } from './size'
 import { useTitle } from '../title'
@@ -63,7 +63,6 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft; leaveCurren
   const inputs = useRef(new Map<DraftField, HTMLInputElement>())
   const editor = useRef<Editor | null>(null)
   const [toolbarEditor, setToolbarEditor] = useState<Editor | null>(null)
-  const toolbar = useRef<ToolbarHandle>(null)
   const bodyComposite = useRef<HTMLDivElement>(null)
   const htmlBody = useRef<HTMLDivElement>(null)
   const plainBody = useRef<HTMLTextAreaElement>(null)
@@ -122,20 +121,7 @@ function ComposeForm(props: { session: ComposeSession; draft: Draft; leaveCurren
   useKeymap({ send, close }, { within: form })
   useKeymap({ toggleDraftFormat }, { within: form, capture: true })
 
-  const richCommand = (command: (instance: Editor) => void) => () => {
-    if (!gone && !switching) command(editor.current!)
-  }
-  const richKeys = useKeymapHandler({
-    bold: richCommand(commands.toggleBold),
-    italic: richCommand(commands.toggleItalic),
-    underline: richCommand(commands.toggleUnderline),
-    strike: richCommand(commands.toggleStrike),
-    link: richCommand(() => toolbar.current!.openLink()),
-    numberedList: richCommand(commands.toggleOrderedList),
-    bulletList: richCommand(commands.toggleBulletList),
-    quote: richCommand(commands.toggleBlockquote),
-    clearFormatting: richCommand(commands.clearFormatting),
-  })
+  const { richKeys, toolbar } = useFormattingKeys(editor, gone || switching)
 
   // Keep the body controls mounted until replacement can carry their focus forward.
   useLayoutEffect(() => {

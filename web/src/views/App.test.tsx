@@ -2295,24 +2295,129 @@ describe('rich editor', () => {
     })
   })
 
-  it('saves a pasted HTML link in an event description', async () => {
-    server.addM365Account('office', [])
-    const user = await start()
-    await user.click(screen.getByRole('link', { name: 'Calendar' }))
-    await screen.findByRole('region', { name: 'Calendar' })
-    await user.keyboard('c')
-    const form = await screen.findByRole('form', { name: 'New event' })
-    await user.type(within(form).getByRole('textbox', { name: 'Subject' }), 'Planning')
-    const body = within(form).getByLabelText('Description').querySelector<HTMLElement>('.ProseMirror')!
-    body.focus()
-    paste(body, 'Read documentation', linkedText)
-    const link = within(body).getByRole('link', { name: 'documentation' })
-    expect(link.getAttribute('href')).toBe(url)
-    const html = body.innerHTML
-    await user.click(within(form).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(server.eventRequests).toEqual([
-      expect.objectContaining({ type: 'create_event', fields: expect.objectContaining({ body: html }) }),
-    ]))
+  describe('event descriptions', () => {
+    async function openEvent() {
+      server.addM365Account('office', [])
+      const user = await start()
+      await user.click(screen.getByRole('link', { name: 'Calendar' }))
+      await screen.findByRole('region', { name: 'Calendar' })
+      await user.keyboard('c')
+      const form = within(await screen.findByRole('form', { name: 'New event' }))
+      const subject = form.getByRole('textbox', { name: 'Subject' })
+      await user.type(subject, 'Planning')
+      const body = form.getByLabelText('Description').querySelector<HTMLElement>('.ProseMirror')!
+      body.focus()
+      return { user, form, subject, body }
+    }
+
+    async function expectCreatedBody(body: string | RegExp) {
+      await waitFor(() => expect(server.eventRequests).toEqual([
+        expect.objectContaining({
+          type: 'create_event',
+          fields: expect.objectContaining({ body: typeof body === 'string' ? body : expect.stringMatching(body) }),
+        }),
+      ]))
+    }
+
+    it('saves the selected event description intact with Ctrl+Enter', async () => {
+      const { user, body } = await openEvent()
+      paste(body, 'Keep this text')
+      selectEditorText(body.querySelector('p')!.firstChild!, 0, 'Keep this text'.length)
+      const { editor } = body as HTMLElement & { editor: Editor }
+      expect(editor.state.selection.empty).toBe(false)
+      const updated = vi.fn()
+      editor.on('update', updated)
+
+      await user.keyboard('{Control>}{Enter}{/Control}')
+      await expectCreatedBody('<p>Keep this text</p>')
+      expect(updated).not.toHaveBeenCalled()
+    })
+
+    it('inserts a hard break in the event description with Shift+Enter', async () => {
+      const { user, form, body } = await openEvent()
+      paste(body, 'FirstSecond')
+      selectEditorText(body.querySelector('p')!.firstChild!, 'First'.length)
+      fireEvent.keyDown(body, { key: 'Enter', shiftKey: true })
+      await user.click(form.getByRole('button', { name: 'Save' }))
+      await expectCreatedBody('<p>First<br>Second</p>')
+    })
+
+    it('saves a pasted HTML link', async () => {
+      const { user, form, body } = await openEvent()
+      paste(body, 'Read documentation', linkedText)
+      const link = within(body).getByRole('link', { name: 'documentation' })
+      expect(link.getAttribute('href')).toBe(url)
+      const html = body.innerHTML
+      await user.click(form.getByRole('button', { name: 'Save' }))
+      await expectCreatedBody(html)
+    })
+
+    it('saves bold applied with the formatting toolbar', async () => {
+      const { user, form, body } = await openEvent()
+      paste(body, 'Planning notes')
+      selectEditorText(body.querySelector('p')!.firstChild!, 0, 'Planning notes'.length)
+      const toolbar = within(form.getByRole('toolbar', { name: 'Message formatting' }))
+      await user.click(toolbar.getByRole('button', { name: /^Bold / }))
+      expect(body.querySelector('strong')?.textContent).toBe('Planning notes')
+      await user.click(form.getByRole('button', { name: 'Save' }))
+      await expectCreatedBody('<p><strong>Planning notes</strong></p>')
+    })
+
+    it('saves a numbered list applied with Ctrl+Shift+7', async () => {
+      const { user, form, body } = await openEvent()
+      paste(body, 'First topic')
+      await user.keyboard('{Control>}{Shift>}[Digit7]{/Shift}{/Control}')
+      expect(body.querySelector('ol li')?.textContent).toBe('First topic')
+      await user.click(form.getByRole('button', { name: 'Save' }))
+      await expectCreatedBody(/<ol><li><p>First topic<\/p><\/li><\/ol>/)
+    })
+
+    it('saves a link applied with Ctrl+K in the description', async () => {
+      const { user, form, body } = await openEvent()
+      paste(body, 'Read more')
+      selectEditorText(body.querySelector('p')!.firstChild!, 0, 'Read more'.length)
+      await user.keyboard('{Control>}k{/Control}')
+      const dialog = form.getByRole('dialog', { name: 'Edit link' })
+      expect(screen.queryByRole('listbox', { name: 'Views' })).toBeNull()
+      await user.type(within(dialog).getByRole('textbox', { name: 'URL' }), `${url}{Enter}`)
+      expect(within(body).getByRole('link', { name: 'Read more' }).getAttribute('href')).toBe(url)
+      await user.click(form.getByRole('button', { name: 'Save' }))
+      await expectCreatedBody(/<a\b[^>]*href="https:\/\/example\.org\/path"[^>]*>Read more<\/a>/)
+    })
+
+    it('closes the link dialog on Escape and the event editor on a second Escape', async () => {
+      const { user, form, body } = await openEvent()
+      await user.keyboard('{Control>}k{/Control}')
+      expect(form.getByRole('dialog', { name: 'Edit link' })).toBeTruthy()
+      const { editor } = body as HTMLElement & { editor: Editor }
+      const transactions = vi.fn()
+      editor.on('transaction', transactions)
+      await user.keyboard('{Escape}')
+      expect(transactions).toHaveBeenCalledWith(expect.objectContaining({
+        transaction: expect.objectContaining({ scrolledIntoView: true }),
+      }))
+      expect(form.queryByRole('dialog', { name: 'Edit link' })).toBeNull()
+      expect(screen.getByRole('form', { name: 'New event' }).contains(body)).toBe(true)
+      expect(document.activeElement).toBe(body)
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('form', { name: 'New event' })).toBeNull())
+      await screen.findByRole('region', { name: 'Calendar' })
+    })
+
+    it('opens the switcher with Ctrl+K in Subject', async () => {
+      const { user, form, subject } = await openEvent()
+      await user.click(subject)
+      await user.keyboard('{Control>}k{/Control}')
+      expect(await screen.findByRole('listbox', { name: 'Views' })).toBeTruthy()
+      expect(form.queryByRole('dialog', { name: 'Edit link' })).toBeNull()
+    })
+
+    it('saves a typed Markdown list marker as literal text', async () => {
+      const { user, form, body } = await openEvent()
+      for (const char of '- x') typeText(body, char)
+      await user.click(form.getByRole('button', { name: 'Save' }))
+      await expectCreatedBody('<p>- x</p>')
+    })
   })
 })
 

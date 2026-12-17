@@ -104,6 +104,10 @@
   gap: 2px;
 }
 
+.bodyComposite {
+  display: contents;
+}
+
 .body {
   flex: 1;
   min-height: 160px;
