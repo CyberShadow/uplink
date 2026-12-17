@@ -673,9 +673,21 @@ def attachment(page):
 def tabs(page):
     """Writes one draft in two tabs: each sees what the other types, even
     when both type at once."""
+    page.wait_for_function(r"""() => performance.getEntriesByType('resource').some(
+        entry => /\/assets\/Compose-[^/]+\.js$/.test(entry.name)
+    )""")
+    scripts = []
+
+    def record_script(request):
+        if request.resource_type == "script":
+            scripts.append(request.url)
+
+    page.on("request", record_script)
     page.keyboard.press("c")
     subject = page.get_by_role("textbox", name="Subject")
     expect(subject).to_be_visible()
+    page.remove_listener("request", record_script)
+    assert not scripts, scripts
     other = page.context.new_page()
     # Exercise the macOS key mapping in the second tab.
     other.add_init_script("Object.defineProperty(navigator, 'platform', { value: 'MacIntel' })")

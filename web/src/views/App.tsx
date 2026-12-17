@@ -64,6 +64,14 @@ function Shell() {
   // Narrow, the nav is a drawer; going anywhere closes it.
   const [navOpen, setNavOpen] = useState(false)
   useEffect(() => setNavOpen(false), [path])
+  useEffect(() => {
+    // Load Compose in the background so the first compose opens at once.
+    const timer = setTimeout(() => {
+      // Opening Compose will surface any load failure.
+      void Compose.preload().catch(() => {})
+    })
+    return () => clearTimeout(timer)
+  }, [])
   useNotifications(route)
   useReminders(route)
   useFavicon(home.badges.value)
