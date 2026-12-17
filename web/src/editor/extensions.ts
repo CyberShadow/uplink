@@ -15,6 +15,14 @@ const EmailStarterKit = StarterKit.extend({
           },
         })
       }
+      if (extension.name === 'hardBreak') {
+        return extension.extend({
+          // The form uses Mod+Enter to send or save.
+          addKeyboardShortcuts() {
+            return { 'Shift-Enter': () => this.editor.commands.setHardBreak() }
+          },
+        })
+      }
       return APP_SHORTCUT_EXTENSIONS.has(extension.name)
         ? extension.extend({ addKeyboardShortcuts: () => ({}) })
         : extension

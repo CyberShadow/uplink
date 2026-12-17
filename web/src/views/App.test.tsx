@@ -1751,6 +1751,32 @@ describe('rich editor', () => {
   })
 
   describe('compose formatting', () => {
+    it('sends the selected draft text intact with Ctrl+Enter', async () => {
+      const { body, user } = await openBody()
+      await user.type(screen.getByRole('textbox', { name: 'To' }), 'bob@example.org')
+      body.focus()
+      paste(body, 'Keep this text')
+      await savedBody('<p>Keep this text</p>')
+      selectEditorText(body.querySelector('p')!.firstChild!, 0, 'Keep this text'.length)
+      const { editor } = body as HTMLElement & { editor: Editor }
+      expect(editor.state.selection.empty).toBe(false)
+      const updated = vi.fn()
+      editor.on('update', updated)
+
+      await user.keyboard('{Control>}{Enter}{/Control}')
+      await waitFor(() => expect(server.outbox.map(({ draft }) => draft.content.body)).toEqual(['<p>Keep this text</p>']))
+      // The form can submit the previous state even if the editor changed during keydown.
+      expect(updated).not.toHaveBeenCalled()
+    })
+
+    it('inserts a hard break in the draft with Shift+Enter', async () => {
+      const { body } = await openBody()
+      paste(body, 'FirstSecond')
+      selectEditorText(body.querySelector('p')!.firstChild!, 'First'.length)
+      fireEvent.keyDown(body, { key: 'Enter', shiftKey: true })
+      await savedBody('<p>First<br>Second</p>')
+    })
+
     it.each([
       [/^Bold /, 'strong', 'b'],
       [/^Italic /, 'em', 'i'],
