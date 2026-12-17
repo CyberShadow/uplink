@@ -239,6 +239,9 @@ with subtest("what is written to a room and not sent is its draft, in every tab"
     row = machine.succeed(f"sqlite3 {STATE}/db/uplink.sqlite 'SELECT text FROM matrix_draft'").strip()
     assert row == "Half a thought, finished", row
 
+with subtest("the formatting toolbar holds its size and the body its place, in mail and in events, small and large"):
+    ui("toolbar_layout")
+
 with subtest("hostile mail runs nothing, loads nothing but through uplink when asked, and stays in its frame"):
     hostile_html = """<p>Hostile content</p>
 <script>alert('script')</script>

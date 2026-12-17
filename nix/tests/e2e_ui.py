@@ -670,6 +670,96 @@ def attachment(page):
     return {"name": download.value.suggested_filename, "content": content}
 
 
+TOOLBAR_GEOMETRY = """() => {
+    const rect = (el) => el.getBoundingClientRect();
+    const bar = document.querySelector('[role=toolbar][aria-label="Message formatting"]');
+    const box = rect(bar);
+    const dialog = document.querySelector('[role=dialog][aria-label="Edit link"]');
+    return {
+        height: box.height,
+        body: rect(document.querySelector(".ProseMirror")).top,
+        overflowing: [...bar.querySelectorAll("button, input, a")]
+            .map((el) => [el.getAttribute("aria-label") || el.tagName, rect(el)])
+            .filter(([, r]) => r.left < box.left - 0.5 || r.right > box.right + 0.5
+                || r.top < box.top - 0.5 || r.bottom > box.bottom + 0.5)
+            .map(([name]) => name),
+        offscreen: dialog ? [...dialog.querySelectorAll("button")]
+            .map((el) => [el.getAttribute("aria-label"), rect(el)])
+            .filter(([, r]) => r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight)
+            .map(([name]) => name) : [],
+        actions: Math.max(0, ...[...document.querySelectorAll("form button")]
+            .filter((el) => /^(Send|Discard|Switch to plain text|Save)$/.test(el.textContent.trim()))
+            .map((el) => rect(el).bottom)),
+    };
+}"""
+
+
+def toolbar_layout(page):
+    """The formatting toolbar keeps its height, and the body its place,
+    whether the caret is in a link, or its dialog is open, and its controls
+    stay in view and inside it, in mail and in the event editor, on a small
+    screen and a large one."""
+    origin = os.environ["UPLINK_URL"]
+    body = page.locator(".ProseMirror")
+    bar = page.get_by_role("toolbar", name="Message formatting")
+    url = page.get_by_role("textbox", name="URL")
+
+    def measure(scene, states):
+        geometry = page.evaluate(TOOLBAR_GEOMETRY)
+        states.append((scene, geometry))
+        assert not geometry["overflowing"], (scene, geometry)
+        assert not geometry["offscreen"], (scene, geometry)
+        first = states[0][1]
+        assert abs(geometry["height"] - first["height"]) < 0.5, (scene, "toolbar height", first, geometry)
+        assert abs(geometry["body"] - first["body"]) < 0.5, (scene, "body top", first, geometry)
+
+    def exercise(host, size):
+        page.set_viewport_size(size)
+        if host == "compose":
+            page.goto(origin + "/inbox")
+            expect(page.get_by_role("listbox", name="Messages").get_by_role("option")).not_to_have_count(0, timeout=30000)
+            page.keyboard.press("c")
+            switch = page.get_by_role("button", name="Switch to HTML", exact=True)
+            expect(body.or_(switch)).to_be_visible()
+            if switch.is_visible():
+                switch.click()
+        else:
+            page.goto(origin + "/calendar")
+            page.get_by_role("link", name="New event").click()
+        expect(body).to_be_visible()
+        body.fill("See the trail notes")
+        bar.scroll_into_view_if_needed()
+        scene = f"{host} {size['width']}x{size['height']}"
+        states = []
+        measure(scene + " plain", states)
+        body.press("Control+a")
+        page.keyboard.press("Control+k")
+        expect(url).to_be_focused()
+        measure(scene + " dialog", states)
+        url.fill("https://example.org/trails/ridge-trail/meeting-point-and-directions")
+        url.press("Enter")
+        body.press("Home")
+        body.press("ArrowRight")
+        expect(bar.get_by_role("button", name="Remove link")).to_be_visible()
+        measure(scene + " link", states)
+        page.keyboard.press("Control+k")
+        expect(url).to_be_focused()
+        measure(scene + " edit", states)
+        page.keyboard.press("Escape")
+        expect(url).to_have_count(0)
+        if host == "compose":
+            assert states[-1][1]["actions"] <= size["height"], (scene, "actions below the fold", states[-1])
+            page.get_by_role("button", name="Discard", exact=True).click()
+        return states
+
+    result = {}
+    for host in ["compose", "event"]:
+        for size in [{"width": 400, "height": 600}, {"width": 1400, "height": 850}]:
+            states = exercise(host, size)
+            result[f"{host} {size['width']}"] = states[0][1]["height"]
+    return result
+
+
 def tabs(page):
     """Writes one draft in two tabs: each sees what the other types, even
     when both type at once."""
@@ -1583,7 +1673,7 @@ def signed_out(page, path):
 
 STEPS = {
     f.__name__: f
-    for f in [layout_fixture, read, archive, undo, label, search, reply, matrix, todos, home, home_mobile, history, trash, attachment, tabs, room_draft, hostile, hostile_matrix, reduced_motion, room_history, room_keys, layout, auth]
+    for f in [layout_fixture, read, archive, undo, label, search, reply, matrix, todos, home, home_mobile, history, trash, attachment, tabs, room_draft, toolbar_layout, hostile, hostile_matrix, reduced_motion, room_history, room_keys, layout, auth]
 }
 
 
