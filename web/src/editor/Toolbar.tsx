@@ -101,6 +101,12 @@ export function Toolbar({ editor, disabled, controls }: {
   const undoTitle = `Undo (${MOD}+Z)`
   const redoTitle = `Redo (${MOD}+Shift+Z or ${MOD}+Y)`
 
+  const linkButton = (label: string, icon: IconName, onClick: () => void, disabled: boolean) => (
+    <button type="button" disabled={disabled} title={label} aria-label={label} onMouseDown={keepFocus} onClick={onClick}>
+      <Icon name={icon} />
+    </button>
+  )
+
   return (
     <div class={styles.formatting}>
       <div role="toolbar" aria-label="Message formatting" class={styles.toolbar}>
@@ -117,6 +123,7 @@ export function Toolbar({ editor, disabled, controls }: {
             <Icon name="link" />
           </button>
         </div>
+        <span class={styles.rowBreak} />
         <div class={styles.group}>{lists.map(toggle)}</div>
         <div class={styles.group}>{toggle(['Quote', 'blockquote', 'text-quote', 'quote', commands.toggleBlockquote])}</div>
         <div class={styles.group}>
@@ -125,45 +132,43 @@ export function Toolbar({ editor, disabled, controls }: {
             <Icon name="remove-formatting" />
           </button>
         </div>
-      </div>
-      <div class={styles.linkBar} aria-hidden={!target}>
-        <a href={target?.href} title={target?.href} target="_blank" rel="noopener noreferrer">{target?.href}</a>
-        <button type="button" disabled={disabled || !target} onMouseDown={keepFocus} onClick={openLink}>Edit</button>
-        <button type="button" disabled={disabled || !target} onMouseDown={keepFocus} onClick={() => {
-          commands.applyLink(editor, '')
-          editor.view.focus()
-          editor.commands.scrollIntoView()
-        }}>Remove</button>
-      </div>
-      {open && (
-        // Delegate Escape from every control before the compose form handles it.
-        // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
-        <div ref={dialog} class={styles.linkEditor} role="dialog" aria-label="Edit link" onFocusOut={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setUrl(null)
-        }} onKeyDown={(event) => {
-          if (linkKeys(event)) return
-          if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return
-          event.stopPropagation()
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            closeLink()
-          } else if (event.target === urlInput.current) {
-            event.preventDefault()
-            apply()
-          }
-        }}>
-          <label>
-            URL
-            <input ref={urlInput} value={url} aria-invalid={invalid} onInput={(event) => {
+        {open ? (
+          // Delegate Escape from every control before the compose form handles it.
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
+          <div ref={dialog} class={styles.link} role="dialog" aria-label="Edit link" onFocusOut={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setUrl(null)
+          }} onKeyDown={(event) => {
+            if (linkKeys(event)) return
+            if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return
+            event.stopPropagation()
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              closeLink()
+            } else if (event.target === urlInput.current) {
+              event.preventDefault()
+              apply()
+            }
+          }}>
+            <input ref={urlInput} value={url} aria-label="URL" placeholder="URL" aria-invalid={invalid} onInput={(event) => {
               setUrl(event.currentTarget.value)
               setInvalid(false)
             }} />
-          </label>
-          <button type="button" onMouseDown={keepFocus} onClick={apply}>Apply</button>
-          <button type="button" onMouseDown={keepFocus} onClick={closeLink}>Cancel</button>
-          {invalid && <span role="alert">This URL is not allowed.</span>}
-        </div>
-      )}
+            {linkButton('Apply', 'check', apply, false)}
+            {linkButton('Cancel', 'x', closeLink, false)}
+            {invalid && <span role="alert">This URL is not allowed.</span>}
+          </div>
+        ) : target && (
+          <div class={styles.link} role="group" aria-label="Link">
+            <a href={target.href} title={target.href} target="_blank" rel="noopener noreferrer">{target.href}</a>
+            {linkButton('Edit link', 'pencil', openLink, disabled)}
+            {linkButton('Remove link', 'unlink', () => {
+              commands.applyLink(editor, '')
+              editor.view.focus()
+              editor.commands.scrollIntoView()
+            }, disabled)}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

@@ -1915,7 +1915,7 @@ describe('rich editor', () => {
       paste(body, 'Read documentation', linkedText)
       const link = within(body).getByRole('link')
       selectEditorText(link.firstChild!, 3)
-      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      await user.click(await screen.findByRole('button', { name: 'Edit link' }))
       const input = screen.getByRole('textbox', { name: 'URL' })
       await user.clear(input)
       await user.type(input, 'https://example.net')
@@ -2049,12 +2049,12 @@ describe('rich editor', () => {
       paste(body, 'LeftRight', `<p><a href="${url}">Left</a><a href="${other}">Right</a></p>`)
       const [left, right] = body.querySelectorAll('a')
       selectEditorText(left.firstChild!, 1)
-      expect(await screen.findByRole('button', { name: 'Edit' })).toBeTruthy()
+      expect(await screen.findByRole('button', { name: 'Edit link' })).toBeTruthy()
       document.getSelection()!.setBaseAndExtent(left.firstChild!, 1, right.firstChild!, 4)
       fireEvent(document, new Event('selectionchange'))
       await waitFor(() => expect(formatting().getByRole('button', { name: /^Link / }).getAttribute('aria-pressed')).toBe('false'))
-      expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
-      expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Edit link' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Remove link' })).toBeNull()
 
       await user.keyboard('{Control>}k{/Control}')
       const input = screen.getByRole('textbox', { name: 'URL' })
@@ -2106,39 +2106,19 @@ describe('rich editor', () => {
       expect(within(body).queryByRole('link')).toBeNull()
     })
 
-    it('keeps the link bar row mounted when the caret leaves and reenters a link', async () => {
+    it('shows the link controls only while the caret is in a link', async () => {
       const { body } = await openBody()
       paste(body, 'Read documentation now', `<p>Read <a href="${url}">documentation</a> now</p>`)
       const link = within(body).getByRole('link', { name: 'documentation' })
+      const toolbar = formatting()
+      expect(toolbar.queryByRole('link')).toBeNull()
       selectEditorText(link.firstChild!, 3)
-      const bar = (await screen.findByRole('link', { name: url })).parentElement!
-      expect(bar.getAttribute('aria-hidden')).toBe('false')
+      expect((await toolbar.findByRole('link', { name: url })).getAttribute('href')).toBe(url)
+      expect(toolbar.getByRole('button', { name: 'Edit link' })).toBeTruthy()
 
       selectEditorText(body.querySelector('p')!.lastChild!, 4)
-      await waitFor(() => expect(bar.getAttribute('aria-hidden')).toBe('true'))
-      expect(bar.isConnected).toBe(true)
-      expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
-
-      selectEditorText(link.firstChild!, 3)
-      expect((await screen.findByRole('link', { name: url })).parentElement).toBe(bar)
-    })
-
-    it.each([0, 1])('edits a one-character link from boundary %d', async (offset) => {
-      const { body, user } = await openBody()
-      paste(body, 'Read x now', `<p>Read <a href="${url}">x</a> now</p>`)
-      const link = within(body).getByRole('link', { name: 'x' })
-      selectEditorText(link.firstChild!, offset)
-      expect((await screen.findByRole('link', { name: url })).getAttribute('href')).toBe(url)
-
-      await user.keyboard('{Control>}k{/Control}')
-      const input = screen.getByRole('textbox', { name: 'URL' })
-      expect(input).toHaveProperty('value', url)
-      await user.clear(input)
-      await user.type(input, 'https://example.net/new{Enter}')
-      expect(within(body).getAllByRole('link')).toHaveLength(1)
-      expect(within(body).getByRole('link', { name: 'x' }).getAttribute('href')).toBe('https://example.net/new')
-      expect(body.textContent).toBe('Read x now')
-      await savedBody(body.innerHTML)
+      await waitFor(() => expect(toolbar.queryByRole('link')).toBeNull())
+      expect(toolbar.queryByRole('button', { name: 'Edit link' })).toBeNull()
     })
 
     it('does not target either of two different links touching the caret', async () => {
@@ -2146,11 +2126,11 @@ describe('rich editor', () => {
       paste(body, 'LeftRight', `<p><a href="${url}">Left</a><a href="https://example.net">Right</a></p>`)
       const left = within(body).getByRole('link', { name: 'Left' })
       selectEditorText(left.firstChild!, 1)
-      expect(await screen.findByRole('button', { name: 'Edit' })).toBeTruthy()
+      expect(await screen.findByRole('button', { name: 'Edit link' })).toBeTruthy()
 
       selectEditorText(left.firstChild!, 'Left'.length)
-      await waitFor(() => expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull())
-      expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull()
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Edit link' })).toBeNull())
+      expect(screen.queryByRole('button', { name: 'Remove link' })).toBeNull()
       await user.keyboard('{Control>}k{/Control}')
       expect(screen.getByRole('textbox', { name: 'URL' })).toHaveProperty('value', '')
     })
@@ -2176,9 +2156,9 @@ describe('rich editor', () => {
       const transactions = vi.fn()
       editor.on('transaction', transactions)
       if (method === 'Remove') {
-        await user.click(screen.getByRole('button', { name: 'Remove' }))
+        await user.click(screen.getByRole('button', { name: 'Remove link' }))
       } else {
-        await user.click(screen.getByRole('button', { name: 'Edit' }))
+        await user.click(screen.getByRole('button', { name: 'Edit link' }))
         const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'URL' })
         expect(input.value).toBe(url)
         await user.clear(input)

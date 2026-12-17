@@ -1,63 +1,75 @@
+/* One row, as the groups and the link's controls fit; else two, broken
+ * between groups: the history, text styles and link above, the lists, quote
+ * and clearing and the link's controls below. The height is the buttons',
+ * whatever the link controls show. */
 .formatting {
-  position: relative;
+  container-type: inline-size;
 }
 
-.toolbar,
-.group,
-.linkBar {
+.toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 2px 16px;
 }
 
 .group {
-  padding-inline-end: 4px;
-  border-inline-end: 1px solid var(--line);
+  display: flex;
+  gap: 2px;
 }
 
-.group:last-child {
-  border-inline-end: none;
+.rowBreak {
+  display: none;
+  flex-basis: 100%;
+}
+
+@container (max-width: 640px) {
+  .rowBreak {
+    display: block;
+  }
 }
 
 .formatting button {
-  padding: 4px 6px;
+  display: inline-flex;
+  flex: none;
+  padding: 6px;
   border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: inherit;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
   font: inherit;
   cursor: pointer;
 }
 
-.toolbar button {
-  display: inline-flex;
-}
-
 .formatting button:disabled {
-  color: var(--muted);
+  opacity: 0.4;
   cursor: default;
 }
 
-.formatting button:not(:disabled):hover,
-.formatting button[aria-pressed='true'] {
+.formatting button:not(:disabled):hover {
+  color: var(--fg);
   background: var(--hover);
 }
 
 .formatting button[aria-pressed='true'] {
   color: var(--accent);
+  background: var(--selected);
 }
 
-.linkBar {
-  flex-wrap: nowrap;
-}
-
-.linkBar[aria-hidden='true'] {
-  visibility: hidden;
-}
-
-.linkBar a {
+/* The link's controls take what the groups leave. */
+.link {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
   min-inline-size: 0;
+}
+
+.link a {
+  min-inline-size: 0;
+  margin-inline-end: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -65,29 +77,33 @@
   text-decoration: underline;
 }
 
-.linkBar button {
-  flex-shrink: 0;
+.link input {
+  flex: 1;
+  box-sizing: border-box;
+  min-inline-size: 0;
+  block-size: calc(1.25em + 12px);
+  margin-inline-end: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
 }
 
-.linkEditor {
+.link input[aria-invalid='true'] {
+  border-color: var(--error-fg);
+}
+
+/* Over the text below, rather than moving it. */
+.link [role='alert'] {
   position: absolute;
   z-index: 1;
-  inset-inline-start: 0;
+  inset-inline-end: 0;
   top: 100%;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px;
-  border: 1px solid var(--line);
+  padding: 4px 8px;
+  border: 1px solid var(--error-fg);
+  border-radius: 6px;
   background: var(--bg);
-}
-
-.linkEditor label {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.linkEditor [role='alert'] {
   color: var(--error-fg);
 }

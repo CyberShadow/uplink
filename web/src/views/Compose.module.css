@@ -39,7 +39,9 @@
 
 .body {
   flex: 1;
-  min-height: 200px;
+  /* Less where the screen is short, or the formatting toolbar pushes the
+   * actions below it. */
+  min-height: min(200px, 25dvh);
   overflow: auto;
   padding: 8px 4px;
 }

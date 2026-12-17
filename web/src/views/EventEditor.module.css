@@ -68,8 +68,7 @@
   margin-right: 6px;
 }
 
-.editor input,
-.editor select {
+:is(.field, .times, .options, .recurrence) :is(input, select) {
   font: inherit;
   color: inherit;
   background: transparent;
