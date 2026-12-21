@@ -14,7 +14,7 @@ import { gist, shown } from '../matrix'
 import { Badge } from './Badge'
 import { calendarPath } from './Calendar'
 import { Icon } from './Icon'
-import { roomPath, roomSearchPath } from './Room'
+import { roomPath, roomSearchPath, roomThreadPath } from './Room'
 import { RoomAvatar } from './RoomAvatar'
 import { flaggedPath } from './Todos'
 import styles from './ItemRow.module.css'
@@ -85,11 +85,15 @@ export function useParts(row: OtherItemRow): Parts {
 }
 
 /** Where an item other than mail opens: a room found by its messages,
- * with its search for them. */
+ * with its search for them; a room whose preview is a thread reply, that
+ * thread at the reply. */
 export function pathOf(row: OtherItemRow): string {
   switch (row.kind) {
-    case 'room':
-      return row.hits === null ? roomPath(row.room.id) : roomSearchPath(row.room.id, row.query)
+    case 'room': {
+      if (row.hits !== null) return roomSearchPath(row.room.id, row.query)
+      const preview = row.room.preview
+      return preview?.thread_root != null ? roomThreadPath(row.room.id, preview.thread_root, preview.event) : roomPath(row.room.id)
+    }
     case 'todo':
       return flaggedPath(row.todo) ?? '/todos'
     case 'event':

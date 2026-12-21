@@ -6649,6 +6649,34 @@ describe('home', () => {
     expect(within(lobby).queryByRole('img', { name: 'In a thread' })).toBeNull()
   })
 
+  it('opens the followed thread for a reply shown in Urgent', async () => {
+    server.addMatrixAccount()
+    const room = server.addRoom('Lunch')
+    const root = server.receive(room.id, { body: 'Lunch plans?', followed: true })
+    room.read_up_to = server.marker(room.id, root.id)
+    const reply = server.receiveInThread(room.id, root, { body: 'Saturday at noon' })
+    vi.spyOn(server as unknown as { homeBuckets: typeof server['homeBuckets'] }, 'homeBuckets').mockReturnValue([
+      {
+        name: 'Urgent',
+        query: 'is:followed is:notifying is:new',
+        badge: 'alert',
+        items: () => server['matrixRooms']().map((room) => ({ kind: 'room', room, hits: null })),
+      },
+    ])
+
+    const user = await start('/')
+    const urgent = within(await screen.findByRole('group', { name: 'Urgent' }))
+    const row = await urgent.findByRole('option', { name: /Lunch/ })
+    expect(within(row).getByText(/Saturday at noon/)).toBeTruthy()
+    expect(within(row).getByRole('img', { name: 'In a thread' })).toBeTruthy()
+
+    await user.click(row)
+    await screen.findByRole('list', { name: 'Timeline' })
+    expect(location.pathname).toBe(`/rooms/${room.id}/threads/${root.id}/at/${reply.id}`)
+    const thread = await screen.findByRole('complementary', { name: 'Thread' })
+    await within(thread).findByText('Saturday at noon')
+  })
+
   it('previews the main message ahead of a quiet reply in an unfollowed thread', async () => {
     server.addMatrixAccount()
     const room = server.addRoom('Lunch')
