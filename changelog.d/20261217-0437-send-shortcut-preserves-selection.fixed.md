@@ -1,3 +1,3 @@
-`Ctrl+Enter` preserves selected text when sending or saving
+Sending with `Ctrl+Enter` no longer replaces selected text with a line break
 
-Use `Ctrl+Enter` (or `Cmd+Enter` on macOS) to send an HTML draft or save an event without changing the text selected in the editor. Use `Shift+Enter` to insert a line break.
+Pressing `Ctrl+Enter` (`Cmd+Enter` on macOS) in an HTML draft or an event description could insert a line break in place of the selected text before sending the message or saving the event. It now sends or saves the text as shown. `Shift+Enter` still inserts a line break.
